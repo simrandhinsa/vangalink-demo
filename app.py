@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, record_operational_feedback, proposed_visit_week
+from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, proposed_visit_week
 
 st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
 
@@ -56,10 +56,6 @@ UI = {
     "appointment": ("Appointment status", "Statut du rendez-vous"),
     "confirmed_week": ("Confirmed visit week (if agreed)", "Semaine de visite confirmée (si convenue)"),
     "save_appointment": ("Save appointment response", "Enregistrer la réponse du rendez-vous"),
-    "feedback": ("Operational feedback to sending centre", "Retour opérationnel au centre émetteur"),
-    "feedback_status": ("Feedback status", "Statut du retour"),
-    "save_feedback": ("Record feedback status", "Enregistrer le statut du retour"),
-    "feedback_warning": ("Recording feedback does not send an SMS. Mark delivered only after independently confirming delivery.", "Enregistrer un retour n’envoie aucun SMS. Ne marquez « transmis » qu’après confirmation indépendante."),
     "planned_no_alert": ("Planned referrals do not use emergency acknowledgement reminders.", "Les références planifiées n’utilisent pas les rappels d’urgence."),
     "subtitle": ("Maternal and newborn referral coordination · Demonstration", "Coordination des références maternelles et néonatales · Démonstration"),
     "warning": ("Fictional data only. No real SMS is sent or received. Do not enter real patient information.", "Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne saisissez aucune information de patient réel."),
@@ -445,28 +441,6 @@ with dashboard_tab:
                                 st.rerun(scope="fragment")
                         if r["appointment_status"] == "Appointment confirmed":
                             st.write(f"**{tr('confirmed_week')}:** {r['confirmed_week']}")
-                    st.markdown("#### " + tr("feedback"))
-                    st.caption(tr("feedback_warning"))
-                    feedback_options = ["Not recorded", "Prepared", "Delivered", "Unable to contact"]
-                    feedback_labels = {
-                        "Not recorded": ("Not recorded", "Non enregistré"),
-                        "Prepared": ("Prepared (not delivered)", "Préparé (non transmis)"),
-                        "Delivered": ("Delivery confirmed", "Transmission confirmée"),
-                        "Unable to contact": ("Unable to contact", "Contact impossible"),
-                    }
-                    with st.form(key=f"feedback_{rid}"):
-                        feedback_choice = st.selectbox(tr("feedback_status"), feedback_options,
-                            index=feedback_options.index(r["feedback_status"]) if r["feedback_status"] in feedback_options else 0,
-                            format_func=lambda v: feedback_labels[v][0 if lang == "English" else 1])
-                        if st.form_submit_button(tr("save_feedback")):
-                            if feedback_choice == "Not recorded":
-                                st.info(tr("missing"))
-                            else:
-                                record_operational_feedback(rid, feedback_choice)
-                                st.toast(tr("save_feedback"), icon="✅")
-                                st.rerun(scope="fragment")
-                    if r["feedback_status"]:
-                        st.write(f"**{tr('feedback_status')}:** {feedback_labels.get(r['feedback_status'], (r['feedback_status'],r['feedback_status']))[0 if lang == 'English' else 1]}")
                     if r["status"] == "Arrivé":
                         st.markdown("#### " + tr("identity_section"))
                         st.write(f"**{tr('patient_name')}:** {r['patient_name'] or tr('no_name')}")
