@@ -108,7 +108,7 @@ UI = {
     "callback": ("Request callback", "Demander un rappel"),
     "escalate": ("Record communication escalation", "Enregistrer une escalade"),
     "followup_note": ("Reason / note", "Motif / note"),
-    "callback_saved": ("Callback requested (not sent)", "Rappel demandé (non envoyé)"),
+    "callback_saved": ("Callback requested — logged only, no call placed", "Rappel demandé — enregistré uniquement, aucun appel effectué"),
     "escalation_saved": ("Escalation logged (no alert sent)", "Escalade enregistrée (aucune alerte envoyée)"),
     "identity_saved": ("Identification saved successfully.", "Identification enregistrée avec succès."),
     "ack_saved": ("Referral acknowledged.", "Référence accusée."),
@@ -379,19 +379,20 @@ with dashboard_tab:
                     with st.expander(tr("sms_original")):
                         st.code(r["original"], language=None)
                     st.caption(tr("safety"))
-                    note = st.text_input(tr("followup_note"), key=f"followup_{rid}", max_chars=300)
-                    cb, esc = st.columns(2)
-                    if cb.button(tr("callback"), key=f"cb_{rid}", use_container_width=True):
-                        record_followup(rid, "callback", note)
-                        st.rerun(scope="fragment")
-                    if esc.button(tr("escalate"), key=f"esc_{rid}", use_container_width=True):
-                        record_followup(rid, "escalation", note)
-                        st.rerun(scope="fragment")
+                    # Optional callback request: no note or escalation form.
                     if r["callback_requested_at"]:
                         st.success(tr("callback_saved") + " · " + time_local(r["callback_requested_at"]))
-                        st.code(f"REF #{rid} : Merci de rappeler Vanga pour clarifier la référence.", language=None)
-                    if r["escalated_at"]:
-                        st.warning(tr("escalation_saved") + " · " + time_local(r["escalated_at"]))
+                    else:
+                        if st.button("☎ " + tr("callback"), key=f"cb_{rid}", use_container_width=True):
+                            record_followup(rid, "callback", "")
+                            st.rerun(scope="fragment")
+                    # A centre code is not a callable number.
+                    sender_number = str(r["sender"]).strip()
+                    if re.fullmatch(r"\\+?\\d{8,15}", sender_number):
+                        st.caption(("Sending phone: " if lang == "English" else "Téléphone émetteur : ") + sender_number)
+                    else:
+                        st.caption("Callback number not available — use verified facility directory." if lang == "English"
+                                   else "Numéro de rappel indisponible — consulter le répertoire vérifié du centre.")
                     if r["status"] == "Arrivé":
                         st.markdown("#### " + tr("identity_section"))
                         st.write(f"**{tr('patient_name')}:** {r['patient_name'] or tr('no_name')}")
