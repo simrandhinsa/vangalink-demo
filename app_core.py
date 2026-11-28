@@ -21,6 +21,11 @@ def connect():
         status TEXT NOT NULL DEFAULT 'Nouveau',
         received_at TEXT NOT NULL, acknowledged_at TEXT, arrived_at TEXT
     )""")
+    con.execute("BEGIN IMMEDIATE")
+    existing = {r[1] for r in con.execute("PRAGMA table_info(referrals)")}
+    for col in ("patient_initials","patient_age","attempt_time","callback_requested_at","callback_note","escalated_at","escalation_note"):
+        if col not in existing:
+            con.execute(f"ALTER TABLE referrals ADD COLUMN {col} TEXT")
     con.commit()
     return con
 
@@ -69,15 +74,40 @@ def extract(message):
         transport=transport, departure=departure
     )
 
+def extra_fields(message):
+    initials = re.search(r"\b(?i:patiente?|initiales?|patient)\s*[:=]?\s*([A-Z]{2,4})\b", message)
+    age = re.search(r"\b(?:[aâ]g[eé]e?\s*[:=]?\s*|patiente?\s+[A-Z]{2,4}\s*,?\s*)(\d{1,3})\s*ans\b", message, re.I)
+    attempt = re.search(r"\b(?:sms\s+tent[eé]|tentative\s+d['’]envoi|premi[eè]re\s+tentative)\s*(?:[aà]\s*)?(\d{1,2})\s*[h:]\s*(\d{2})\b", message, re.I)
+    time = None
+    if attempt and int(attempt.group(1)) < 24 and int(attempt.group(2)) < 60:
+        time = f"{int(attempt.group(1)):02d}:{int(attempt.group(2)):02d}"
+    return dict(patient_initials=initials.group(1) if initials else None,
+                patient_age=age.group(1) if age and 0 < int(age.group(1)) < 120 else None,
+                attempt_time=time)
+
+def record_followup(ref_id, kind, note):
+    columns = {"callback": ("callback_requested_at", "callback_note"),
+               "escalation": ("escalated_at", "escalation_note")}
+    if kind not in columns:
+        raise ValueError("Invalid followup")
+    stamp, detail = columns[kind]
+    con = connect()
+    try:
+        con.execute(f"UPDATE referrals SET {stamp}=?, {detail}=? WHERE id=?", (now(), note.strip()[:300], ref_id))
+        con.commit()
+    finally:
+        con.close()
+
 def insert_referral(sender, message):
     fields = extract(message)
+    extras = extra_fields(message)
     con = connect()
     try:
         cur = con.execute("""INSERT INTO referrals
-            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at,patient_initials,patient_age,attempt_time)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sender, message, fields["facility"], fields["gestation"], fields["bp"],
-             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now()))
+             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now(), extras["patient_initials"], extras["patient_age"], extras["attempt_time"]))
         con.commit()
         return cur.lastrowid
     finally:
