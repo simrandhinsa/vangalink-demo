@@ -1,4 +1,3 @@
-
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -24,7 +23,7 @@ def connect():
     )""")
     con.execute("BEGIN IMMEDIATE")
     existing = {r[1] for r in con.execute("PRAGMA table_info(referrals)")}
-    for col in ("patient_initials","patient_age","attempt_time","callback_requested_at","callback_note","escalated_at","escalation_note","referral_pathway","proposed_week","appointment_status","confirmed_week","feedback_status","feedback_recorded_at","feedback_delivered_at"):
+    for col in ("patient_initials","patient_age","attempt_time","callback_requested_at","callback_note","escalated_at","escalation_note","referral_pathway","proposed_week","appointment_status","confirmed_week","feedback_status","feedback_recorded_at","feedback_delivered_at","requested_timeframe","confirmed_timeframe"):
         if col not in existing:
             con.execute(f"ALTER TABLE referrals ADD COLUMN {col} TEXT")
     con.commit()
@@ -135,19 +134,50 @@ def record_operational_feedback(ref_id, status):
     finally:
         con.close()
 
-def insert_referral(sender, message, pathway="emergency"):
+TIMEFRAMES = ("urgent", "today", "48h", "7d", "14d", "later", "unspecified")
+
+def extract_timeframe(message):
+    t = message.lower()
+    patterns = [
+        (r"\b(?:urgence|urgent[e]?|imm[eé]diat[e]?|d[eè]s maintenant)\b", "urgent"),
+        (r"\b(?:aujourd['’]hui|ce jour)\b", "today"),
+        (r"\b(?:48\s*(?:h|heures?)|deux jours)\b", "48h"),
+        (r"\b(?:dans (?:les? )?(?:7 jours|une semaine)|sous une semaine)\b", "7d"),
+        (r"\b(?:dans (?:les? )?(?:14 jours|deux semaines)|dans les deux prochaines semaines)\b", "14d"),
+        (r"\b(?:vers \d{1,2}\s*(?:sa|semaines?)|plus tard)\b", "later"),
+    ]
+    for pattern, value in patterns:
+        if re.search(pattern, t):
+            return value
+    return "unspecified"
+
+def set_confirmed_timeframe(ref_id, value):
+    if value not in TIMEFRAMES:
+        raise ValueError("Invalid timeframe")
+    con = connect()
+    try:
+        con.execute("UPDATE referrals SET confirmed_timeframe=? WHERE id=?", (value, ref_id))
+        con.commit()
+    finally:
+        con.close()
+
+def insert_referral(sender, message, pathway="emergency", requested_timeframe=None):
     if pathway not in ("emergency", "planned"):
         raise ValueError("Invalid referral pathway")
+    if requested_timeframe is None:
+        requested_timeframe = extract_timeframe(message)
+    if requested_timeframe not in TIMEFRAMES:
+        raise ValueError("Invalid timeframe")
     fields = extract(message)
     extras = extra_fields(message)
     target_week = proposed_visit_week(message) if pathway == "planned" else None
     con = connect()
     try:
         cur = con.execute("""INSERT INTO referrals
-            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at,patient_initials,patient_age,attempt_time,referral_pathway,proposed_week,appointment_status)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at,patient_initials,patient_age,attempt_time,referral_pathway,proposed_week,appointment_status,requested_timeframe)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sender, message, fields["facility"], fields["gestation"], fields["bp"],
-             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now(), extras["patient_initials"], extras["patient_age"], extras["attempt_time"], pathway, target_week, "Awaiting scheduling" if pathway == "planned" else None))
+             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now(), extras["patient_initials"], extras["patient_age"], extras["attempt_time"], pathway, target_week, "Awaiting scheduling" if pathway == "planned" else None, requested_timeframe))
         con.commit()
         return cur.lastrowid
     finally:
