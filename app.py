@@ -3,28 +3,41 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 from app_core import connect, extract, insert_referral, change_status
 
+
 def ensure_identity_columns():
-    # Compatible with the existing shared demo database.
+    """Safely add patient-identification columns."""
     con = connect()
+
     try:
-        existing = {row['name'] for row in con.execute('PRAGMA table_info(referrals)')}
-        for col in ('patient_name', 'identity_status', 'patient_type'):
+        con.execute("PRAGMA busy_timeout=15000")
+
+        # Prevent two sessions from changing the schema simultaneously.
+        con.execute("BEGIN IMMEDIATE")
+
+        existing = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(referrals)")
+        }
+
+        for col in (
+            "patient_name",
+            "identity_status",
+            "patient_type",
+        ):
             if col not in existing:
-                con.execute(f'ALTER TABLE referrals ADD COLUMN {col} TEXT')
+                con.execute(
+                    f"ALTER TABLE referrals ADD COLUMN {col} TEXT"
+                )
+
         con.commit()
+
+    except Exception:
+        con.rollback()
+        raise
+
     finally:
         con.close()
 
-def save_identity(ref_id, patient_name, identity_status, patient_type):
-    con = connect()
-    try:
-        con.execute(
-            'UPDATE referrals SET patient_name=?, identity_status=?, patient_type=? WHERE id=? AND status=?',
-            (patient_name.strip() or None, identity_status, patient_type, ref_id, 'Arrivé')
-        )
-        con.commit()
-    finally:
-        con.close()
 
 ensure_identity_columns()
 
