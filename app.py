@@ -101,6 +101,9 @@ UI = {
     "verification": ("Identity verification status", "Statut de vérification"),
     "verified_check": ("I confirm identity was checked in this fictional scenario", "Je confirme avoir vérifié l’identité dans ce scénario fictif"),
     "save_identity": ("Save identification", "Enregistrer l’identification"),
+    "identity_saved": ("Identification saved successfully.", "Identification enregistrée avec succès."),
+    "ack_saved": ("Referral acknowledged.", "Référence accusée."),
+    "arrival_saved": ("Arrival recorded.", "Arrivée enregistrée."),
     "verify_error": ("Enter a fictional name and confirm the identity check to mark verified.", "Renseignez un nom fictif et confirmez la vérification."),
     "received": ("Received", "Reçue"),
     "ack_time": ("Acknowledged", "Accusée"),
@@ -260,6 +263,9 @@ with dashboard_tab:
             rows = con.execute("SELECT * FROM referrals ORDER BY id DESC").fetchall()
         finally:
             con.close()
+        flash = st.session_state.get("referral_flash")
+        if flash:
+            st.success(tr(flash))
         a, b, c = st.columns(3)
         a.metric("🟠 " + tr("new"), sum(r["status"] == "Nouveau" for r in rows))
         b.metric("🔵 " + tr("ack"), sum(r["status"] == "Accusé" for r in rows))
@@ -305,11 +311,15 @@ with dashboard_tab:
                     if act.button("✓ " + tr("ack_button"), key=f"ack_{rid}", type="primary", use_container_width=True):
                         change_status(rid, "Nouveau", "Accusé", "acknowledged_at")
                         st.session_state["open_referral_id"] = rid
+                        st.session_state["referral_flash"] = "ack_saved"
+                        st.toast(tr("ack_saved"), icon="✅")
                         st.rerun(scope="fragment")
                 elif r["status"] == "Accusé":
                     if act.button("✓ " + tr("arrival_button"), key=f"arr_{rid}", type="primary", use_container_width=True):
                         change_status(rid, "Accusé", "Arrivé", "arrived_at")
                         st.session_state["open_referral_id"] = rid
+                        st.session_state["referral_flash"] = "arrival_saved"
+                        st.toast(tr("arrival_saved"), icon="✅")
                         st.rerun(scope="fragment")
                 else:
                     act.caption(tr("arrived"))
@@ -361,6 +371,9 @@ with dashboard_tab:
                                     st.error(tr("verify_error"))
                                 else:
                                     save_identity(rid, pname, identity, ptype)
+                                    st.session_state["open_referral_id"] = rid
+                                    st.session_state["referral_flash"] = "identity_saved"
+                                    st.toast(tr("identity_saved"), icon="✅")
                                     st.rerun(scope="fragment")
 
         st.subheader(tr("active"))
@@ -368,11 +381,15 @@ with dashboard_tab:
             st.info(tr("none_active"))
         for r in active:
             card(r)
-        with st.expander(tr("arrived_section", n=len(arrived))):
+        with st.expander(
+            tr("arrived_section", n=len(arrived)),
+            expanded=any(r["id"] == st.session_state.get("open_referral_id") for r in arrived)
+        ):
             if not arrived:
                 st.caption(tr("none_arrived"))
             for r in arrived:
                 card(r)
 
     live_dashboard()
+
 
