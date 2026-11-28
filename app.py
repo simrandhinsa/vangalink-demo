@@ -1,20 +1,21 @@
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+
 import streamlit as st
-import re
 from app_core import connect, extract, insert_referral, change_status
 
+st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
+
 def ensure_identity_columns():
-    """Safely migrate a demo database when multiple Streamlit sessions start."""
     con = connect()
     try:
-        # Serialize schema updates: another session must wait before checking.
-        con.execute('PRAGMA busy_timeout=15000')
-        con.execute('BEGIN IMMEDIATE')
-        existing = {row['name'] for row in con.execute('PRAGMA table_info(referrals)')}
-        for col in ('patient_name', 'identity_status', 'patient_type'):
-            if col not in existing:
-                con.execute(f'ALTER TABLE referrals ADD COLUMN {col} TEXT')
+        con.execute("PRAGMA busy_timeout=15000")
+        con.execute("BEGIN IMMEDIATE")
+        existing = {r["name"] for r in con.execute("PRAGMA table_info(referrals)")}
+        for column in ("patient_name", "identity_status", "patient_type"):
+            if column not in existing:
+                con.execute(f"ALTER TABLE referrals ADD COLUMN {column} TEXT")
         con.commit()
     except Exception:
         con.rollback()
@@ -22,124 +23,225 @@ def ensure_identity_columns():
     finally:
         con.close()
 
-
-def is_neonatal_referral(row):
-    # Display hint only. The receiving team must verify patient type.
-    if row['patient_type'] == 'Nouveau-né':
-        return True
-    if row['patient_type'] == 'Mère':
-        return False
-    return bool(re.search(r"\b(?:nouveau[- ]n[eé]|nourrisson|b[eé]b[eé])\b", row['original'], re.IGNORECASE))
-
-
-def newborn_age(message):
-    match = re.search(r"\b(?:de|[aâ]g[eé] de)\s*(\d{1,2})\s*(?:jours?|j)\b", message, re.IGNORECASE)
-    return f"{match.group(1)} jours" if match else 'Non précisé'
-
-
-def save_identity(ref_id, patient_name, identity_status, patient_type):
+def save_identity(ref_id, name, status, patient_type):
     con = connect()
     try:
         con.execute(
-            'UPDATE referrals SET patient_name=?, identity_status=?, patient_type=? WHERE id=? AND status=?',
-            (patient_name.strip() or None, identity_status, patient_type, ref_id, 'Arrivé')
+            "UPDATE referrals SET patient_name=?, identity_status=?, patient_type=? WHERE id=? AND status='Arrivé'",
+            (name.strip() or None, status, patient_type, ref_id),
         )
         con.commit()
     finally:
         con.close()
 
 ensure_identity_columns()
-
-VANGA_TZ = ZoneInfo('Africa/Kinshasa')
-EXAMPLES = {
-    'Hypertension pendant la grossesse': ('HC07', 'Femme enceinte de 35 semaines, TA 180/110, maux de tête sévères. Sulfate de magnésium administré. Départ en moto depuis HC07 à 10h20.'),
-    'Saignement obstétrical': ('HC12', 'Femme enceinte de 38 semaines, saignement vaginal abondant depuis 30 min. TA 90/60. Ocytocine administrée. Départ en moto depuis HC12 à 11h35.'),
-    'Nouveau-né avec difficulté à téter': ('CS05', 'Nouveau-né de 3 jours, ne tète plus, très faible. Gentamicine non administrée. Transfert depuis CS05 en voiture.'),
+VANGA_TZ = ZoneInfo("Africa/Kinshasa")
+CASES = [
+    ("Maternal hypertension", "Hypertension maternelle", "HC07",
+     "Femme enceinte de 35 semaines, TA 180/110, maux de tête sévères. Sulfate de magnésium administré. Départ en moto depuis HC07 à 10h20."),
+    ("Obstetric bleeding", "Saignement obstétrical", "HC12",
+     "Femme enceinte de 38 semaines, saignement vaginal abondant. TA 90/60. Ocytocine administrée. Départ en moto depuis HC12 à 11h35."),
+    ("Newborn feeding difficulty", "Difficulté à téter du nouveau-né", "CS05",
+     "Nouveau-né de 3 jours, ne tète plus, très faible. Gentamicine non administrée. Transfert depuis CS05 en voiture."),
+]
+UI = {
+    "subtitle": ("Maternal and newborn referral coordination · Demonstration", "Coordination des références maternelles et néonatales · Démonstration"),
+    "warning": ("Fictional data only. No real SMS is sent or received. Do not enter real patient information.", "Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne saisissez aucune information de patient réel."),
+    "help": ("How to test", "Comment tester"),
+    "help_steps": ("1. Open SMS simulator and choose a fictional case.  2. Click Simulate receipt.  3. Return to Dashboard, acknowledge the referral and record arrival.", "1. Ouvrez Simulateur SMS et choisissez un cas fictif.  2. Cliquez sur Simuler la réception.  3. Revenez au Tableau de bord, accusez réception et enregistrez l’arrivée."),
+    "shared": ("Messages are simulated in the browser. The public demo uses temporary storage shared between visitors. Original French SMS text is always preserved.", "Les SMS sont simulés dans le navigateur. La démonstration utilise une base temporaire partagée. Le SMS français original reste disponible."),
+    "tools": ("Demo tools", "Outils de démonstration"),
+    "reset_info": ("Reset deletes ALL fictional referrals, including those created by teammates.", "La remise à zéro supprime TOUTES les références fictives, y compris celles des collègues."),
+    "confirm": ("I understand that all demo referrals will be deleted", "Je confirme vouloir effacer toutes les références fictives"),
+    "reset": ("Reset demo", "Réinitialiser la démonstration"),
+    "reset_done": ("Demo referrals cleared.", "Références fictives effacées."),
+    "dashboard": ("Hospital dashboard", "Tableau de bord"),
+    "simulator": ("SMS simulator", "Simulateur SMS"),
+    "sim_title": ("Simulate a message from a rural health centre", "Simuler un SMS depuis un centre de santé"),
+    "example": ("Choose a fictional case", "Choisir un cas fictif"),
+    "sender": ("Sending facility (fictional)", "Centre émetteur fictif"),
+    "message": ("Original SMS (French)", "SMS original (français)"),
+    "extracted": ("Extracted information — unverified", "Informations extraites — non vérifiées"),
+    "facility": ("Health centre", "Centre"),
+    "gestation": ("Gestation", "Grossesse"),
+    "bp": ("Blood pressure", "Tension artérielle"),
+    "concern": ("Reported concern", "Motif signalé"),
+    "treatment": ("Medication mentioned", "Médicament mentionné"),
+    "transport": ("Transport", "Transport"),
+    "departure": ("Departure time", "Départ"),
+    "missing": ("Not provided", "Non précisé"),
+    "caution": ("Text extraction is not clinically validated. Medication mentions do not establish administration. Check the original SMS.", "Extraction non validée. La mention d’un médicament ne prouve pas son administration. Vérifiez le SMS original."),
+    "submit": ("Simulate SMS receipt", "Simuler la réception"),
+    "need_fields": ("Enter a sending facility and message.", "Renseignez le centre et le message."),
+    "created": ("Fictional referral #{id} created. Open the dashboard.", "Référence fictive #{id} créée. Ouvrez le tableau de bord."),
+    "refresh": ("Updates every 5 seconds. The 5- and 10-minute alerts reflect communication delays, NOT clinical triage.", "Actualisation toutes les 5 secondes. Les alertes à 5 et 10 minutes concernent la communication, PAS le triage clinique."),
+    "new": ("New", "Nouvelles"),
+    "ack": ("Acknowledged", "Accusées"),
+    "arrived": ("Arrived", "Arrivées"),
+    "active": ("Active referrals", "Références actives"),
+    "none_active": ("No active referrals.", "Aucune référence active."),
+    "arrived_section": ("Arrived referrals ({n})", "Références arrivées ({n})"),
+    "none_arrived": ("No arrivals recorded.", "Aucune arrivée enregistrée."),
+    "ack_button": ("Acknowledge", "Accuser réception"),
+    "arrival_button": ("Record arrival", "Enregistrer l’arrivée"),
+    "details": ("Show details", "Voir les détails"),
+    "hide_details": ("Hide details", "Masquer les détails"),
+    "wait": ("Awaiting acknowledgement: {duration}", "En attente d’accusé : {duration}"),
+    "warning_wait": ("Unacknowledged for {duration}", "Sans accusé depuis {duration}"),
+    "late_wait": ("Unacknowledged for {duration} — check communication", "Sans accusé depuis {duration} — vérifier la communication"),
+    "identity": ("Identity", "Identité"),
+    "identity_section": ("Patient identification on arrival", "Identification à l’arrivée"),
+    "patient_name": ("Fictional patient name", "Nom fictif du patient"),
+    "patient_type": ("Patient type", "Type de patient"),
+    "verification": ("Identity verification status", "Statut de vérification"),
+    "verified_check": ("I confirm identity was checked in this fictional scenario", "Je confirme avoir vérifié l’identité dans ce scénario fictif"),
+    "save_identity": ("Save identification", "Enregistrer l’identification"),
+    "verify_error": ("Enter a fictional name and confirm the identity check to mark verified.", "Renseignez un nom fictif et confirmez la vérification."),
+    "received": ("Received", "Reçue"),
+    "ack_time": ("Acknowledged", "Accusée"),
+    "arrival_time": ("Arrived", "Arrivée"),
+    "sms_original": ("Original SMS — verify against source", "SMS original — à vérifier"),
+    "safety": ("Automatically extracted details are unverified. Never delay urgent care for this software.", "Informations extraites non vérifiées. Ne jamais retarder les soins urgents pour ce logiciel."),
+    "baby": ("Possible newborn — confirm", "Nouveau-né présumé — à confirmer"),
+    "baby_age": ("Reported newborn age", "Âge déclaré du nouveau-né"),
+    "mother": ("Mother", "Mère"),
+    "unknown_type": ("Not specified", "Non précisé"),
+    "newborn": ("Newborn", "Nouveau-né"),
+    "pending": ("Pending", "En attente"),
+    "uncertain": ("Identity uncertain", "Identité incertaine"),
+    "verified": ("Identity verified", "Identité vérifiée"),
+    "reported": ("Reported", "Déclaré"),
+    "no_name": ("Not recorded", "Non renseigné"),
+    "no_time": ("Pending", "En attente"),
 }
+def tr(key, **kwargs):
+    return UI[key][0 if lang == "English" else 1].format(**kwargs)
 
-def readable_time(value):
+def translated_value(value):
+    if value is None or value == "":
+        return tr("missing")
+    if lang != "English":
+        return str(value)
+    text = str(value)
+    mapping = [
+        ("Hypertension / céphalées mentionnées", "Hypertension / headache reported"),
+        ("Saignement mentionné", "Bleeding reported"),
+        ("Difficulté d’alimentation mentionnée", "Feeding difficulty reported"),
+        ("Difficulté respiratoire mentionnée", "Breathing difficulty reported"),
+        ("Convulsions / éclampsie mentionnées", "Convulsions / eclampsia reported"),
+        ("administration non vérifiée", "administration unverified"),
+        ("Sulfate de magnésium", "Magnesium sulfate"),
+        ("Ocytocine", "Oxytocin"),
+        ("Gentamicine", "Gentamicin"),
+        ("Ampicilline", "Ampicillin"),
+        ("Moto", "Motorcycle"),
+        ("Voiture", "Car"),
+        ("Vélo", "Bicycle"),
+        ("À pied", "Walking"),
+        ("semaines", "weeks"),
+        ("jours", "days"),
+        ("Nouveau-né", "Newborn"),
+        ("Mère", "Mother"),
+        ("En attente", "Pending"),
+        ("Identité incertaine", "Identity uncertain"),
+        ("Identité vérifiée", "Identity verified"),
+        ("Non précisé", "Not provided"),
+    ]
+    for fr, en in mapping:
+        text = text.replace(fr, en)
+    return text
+
+def newborn(row):
+    if row["patient_type"] == "Nouveau-né":
+        return True
+    if row["patient_type"] == "Mère":
+        return False
+    return bool(re.search(r"\b(?:nouveau[- ]n[eé]|nourrisson|b[eé]b[eé])\b", row["original"], re.I))
+
+def age_days(message):
+    match = re.search(r"\b(?:de|[aâ]g[eé] de)\s*(\d{1,2})\s*(?:jours?|j)\b", message, re.I)
+    return f"{match.group(1)} {'days' if lang == 'English' else 'jours'}" if match else tr("missing")
+
+def time_local(value):
     if not value:
-        return 'En attente'
+        return tr("no_time")
     try:
         dt = datetime.fromisoformat(value)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        dt = dt.astimezone(VANGA_TZ)
-        return dt.strftime('%d/%m/%Y à %H:%M')
-    except (TypeError, ValueError):
-        return 'Date indisponible'
+        return dt.astimezone(VANGA_TZ).strftime("%d/%m/%Y %H:%M")
+    except (ValueError, TypeError):
+        return tr("missing")
 
-def seconds_between(a, b):
+def elapsed(start, end=None):
     try:
-        start, end = datetime.fromisoformat(a), datetime.fromisoformat(b)
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
-        if end.tzinfo is None:
-            end = end.replace(tzinfo=timezone.utc)
-        return max(0, int((end - start).total_seconds()))
+        a = datetime.fromisoformat(start)
+        b = datetime.fromisoformat(end) if end else datetime.now(timezone.utc)
+        if a.tzinfo is None:
+            a = a.replace(tzinfo=timezone.utc)
+        if b.tzinfo is None:
+            b = b.replace(tzinfo=timezone.utc)
+        return max(0, int((b-a).total_seconds()))
     except (ValueError, TypeError):
         return None
 
 def duration(seconds):
     if seconds is None:
-        return 'Non disponible'
-    if seconds < 60:
-        return f'{seconds} s'
-    return f'{seconds // 60} min {seconds % 60:02d} s'
-
-st.set_page_config(page_title='VangaLink | Démonstration', page_icon='🏥', layout='wide')
-st.title('🏥 VangaLink')
-st.caption('Coordination des références maternelles et néonatales · Prototype de démonstration')
-st.warning('Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne saisissez aucune information de patient réel.')
-
-with st.expander('ℹ️ Comment tester cette démonstration', expanded=True):
-    st.markdown('**1.** Ouvrez **Simulateur SMS** et choisissez un exemple.  **2.** Cliquez sur **Simuler la réception**.  **3.** Revenez au **Tableau de bord**, accusez réception puis enregistrez l’arrivée.')
-    st.caption('Les SMS sont simulés dans le navigateur. Le site public utilise une base de données de démonstration temporaire et partagée entre visiteurs. Les noms fictifs sont saisis uniquement après l’arrivée.')
+        return tr("missing")
+    return f"{seconds//60} min {seconds%60:02d} s" if seconds >= 60 else f"{seconds} s"
 
 with st.sidebar:
-    st.subheader('Outils de démonstration')
-    st.caption('La remise à zéro supprime toutes les références fictives de la base partagée, y compris celles créées par vos collègues.')
-    confirm_reset = st.checkbox('Je confirme vouloir effacer toutes les références fictives')
-    if st.button('🗑️ Réinitialiser la démonstration', disabled=not confirm_reset):
+    lang = st.radio("Language / Langue", ["English", "Français"], horizontal=True)
+    st.divider()
+    st.subheader(tr("tools"))
+    st.caption(tr("reset_info"))
+    confirm_reset = st.checkbox(tr("confirm"))
+    if st.button(tr("reset"), disabled=not confirm_reset):
         con = connect()
         try:
-            con.execute('DELETE FROM referrals')
+            con.execute("DELETE FROM referrals")
             con.commit()
         finally:
             con.close()
-        st.success('Toutes les références fictives ont été effacées.')
+        st.session_state.pop("open_referral_id", None)
+        st.success(tr("reset_done"))
         st.rerun()
 
-dashboard_tab, simulator_tab = st.tabs(['🏥 Tableau de bord', '📨 Simulateur SMS'])
+st.title("🏥 VangaLink")
+st.caption(tr("subtitle"))
+st.warning(tr("warning"))
+with st.expander("ℹ️ " + tr("help"), expanded=False):
+    st.markdown(tr("help_steps"))
+    st.caption(tr("shared"))
+
+dashboard_tab, simulator_tab = st.tabs(["🏥 " + tr("dashboard"), "📨 " + tr("simulator")])
 
 with simulator_tab:
-    st.subheader('Simuler un SMS depuis un centre de santé')
-    choice = st.selectbox('Choisir un cas fictif', list(EXAMPLES))
-    if st.session_state.get('example_choice') != choice:
-        st.session_state['example_choice'] = choice
-        st.session_state['sender_input'], st.session_state['sms_input'] = EXAMPLES[choice]
-    sender = st.text_input('Centre émetteur fictif', key='sender_input')
-    message = st.text_area('Message en français', key='sms_input', height=125)
+    st.subheader(tr("sim_title"))
+    case_index = st.selectbox(tr("example"), range(len(CASES)),
+        format_func=lambda i: CASES[i][0 if lang == "English" else 1])
+    if st.session_state.get("case_index") != case_index:
+        st.session_state["case_index"] = case_index
+        st.session_state["sender_text"] = CASES[case_index][2]
+        st.session_state["sms_text"] = CASES[case_index][3]
+    sender = st.text_input(tr("sender"), key="sender_text")
+    message = st.text_area(tr("message"), key="sms_text", height=125)
     fields = extract(message)
-    st.markdown('#### Aperçu des informations repérées')
+    st.markdown("#### " + tr("extracted"))
     left, right = st.columns(2)
-    for i, (key, label) in enumerate([
-        ('facility', 'Centre'), ('gestation', 'Grossesse'), ('bp', 'Tension artérielle'),
-        ('concern', 'Motif signalé'), ('treatment', 'Médicament mentionné'),
-        ('transport', 'Transport'), ('departure', 'Départ')
-    ]):
-        (left if i % 2 == 0 else right).write(f'**{label} :** {fields[key] or "Non précisé"}')
-    st.caption('Extraction indicative : la présence d’un médicament dans le SMS ne prouve pas son administration. Vérifier le message original.')
-    if st.button('📨 Simuler la réception', type='primary'):
+    for i, key in enumerate(("facility", "gestation", "bp", "concern", "treatment", "transport", "departure")):
+        with (left if i % 2 == 0 else right):
+            st.write(f"**{tr(key)}:** {translated_value(fields.get(key))}")
+    st.caption(tr("caution"))
+    if st.button("📨 " + tr("submit"), type="primary"):
         if not sender.strip() or not message.strip():
-            st.error('Veuillez renseigner le centre et le message.')
+            st.error(tr("need_fields"))
         else:
             ref_id = insert_referral(sender.strip(), message.strip())
-            st.success(f'Référence fictive #{ref_id} créée. Ouvrez « Tableau de bord ».')
-
+            st.success(tr("created", id=ref_id))
 
 with dashboard_tab:
-    st.caption("Actualisation toutes les 5 secondes. Les alertes concernent la communication, pas la gravité clinique.")
+    st.caption(tr("refresh"))
 
     @st.fragment(run_every="5s")
     def live_dashboard():
@@ -148,105 +250,118 @@ with dashboard_tab:
             rows = con.execute("SELECT * FROM referrals ORDER BY id DESC").fetchall()
         finally:
             con.close()
-
         a, b, c = st.columns(3)
-        a.metric("🟠 Nouvelles", sum(r["status"] == "Nouveau" for r in rows))
-        b.metric("🔵 Accusées", sum(r["status"] == "Accusé" for r in rows))
-        c.metric("🟢 Arrivées", sum(r["status"] == "Arrivé" for r in rows))
-
+        a.metric("🟠 " + tr("new"), sum(r["status"] == "Nouveau" for r in rows))
+        b.metric("🔵 " + tr("ack"), sum(r["status"] == "Accusé" for r in rows))
+        c.metric("🟢 " + tr("arrived"), sum(r["status"] == "Arrivé" for r in rows))
         active = [r for r in rows if r["status"] != "Arrivé"]
         arrived = [r for r in rows if r["status"] == "Arrivé"]
         active.sort(key=lambda r: (r["status"] != "Nouveau", r["received_at"] if r["status"] == "Nouveau" else "", -r["id"]))
 
-        def overview(r):
+        def card(r):
             rid = r["id"]
-            baby = is_neonatal_referral(r)
+            is_baby = newborn(r)
             with st.container(border=True):
-                head, stat = st.columns([4, 1])
-                head.markdown(f"**#{rid} · {r['facility'] or r['sender']} · {r['concern'] or 'Motif non précisé'}**")
-                stat.write(f"**{r['status']}**")
-                details = []
-                if baby:
-                    details.append("Nouveau-né présumé")
-                    details.append(newborn_age(r["original"]))
+                heading, status_col = st.columns([4, 1])
+                heading.markdown(f"**#{rid} · {r['facility'] or r['sender']} · {translated_value(r['concern'])}**")
+                status_col.markdown("**" + {"Nouveau": tr("new"), "Accusé": tr("ack"), "Arrivé": tr("arrived")}.get(r["status"], r["status"]) + "**")
+                summary = []
+                if is_baby:
+                    summary.extend([tr("baby"), age_days(r["original"])])
                 else:
                     if r["gestation"]:
-                        details.append(r["gestation"])
+                        summary.append(translated_value(r["gestation"]))
                     if r["bp"]:
-                        details.append("TA " + r["bp"])
+                        summary.append("BP " + r["bp"] if lang == "English" else "TA " + r["bp"])
                 if r["transport"]:
-                    details.append(r["transport"])
+                    summary.append(translated_value(r["transport"]))
                 if r["departure"]:
-                    details.append("Départ " + r["departure"])
-                st.caption(" · ".join(details))
+                    summary.append(tr("departure") + " " + r["departure"])
+                st.caption(" · ".join(summary))
                 if r["status"] == "Nouveau":
-                    waited = seconds_between(r["received_at"], datetime.now(timezone.utc).isoformat())
-                    if waited is not None and waited >= 600:
-                        st.error(f"🔴 Sans accusé depuis {duration(waited)}")
-                    elif waited is not None and waited >= 300:
-                        st.warning(f"🟠 Sans accusé depuis {duration(waited)}")
-                    elif waited is not None:
-                        st.caption(f"En attente d’accusé : {duration(waited)}")
+                    waiting = elapsed(r["received_at"])
+                    if waiting is not None:
+                        if waiting >= 600:
+                            st.error("🔴 " + tr("late_wait", duration=duration(waiting)))
+                        elif waiting >= 300:
+                            st.warning("🟠 " + tr("warning_wait", duration=duration(waiting)))
+                        else:
+                            st.caption(tr("wait", duration=duration(waiting)))
                 if r["status"] == "Arrivé":
-                    st.caption("Identité : " + (r["identity_status"] or "En attente"))
-                act, view = st.columns([1, 1])
+                    st.caption(tr("identity") + ": " + translated_value(r["identity_status"] or "En attente"))
+                act, view = st.columns(2)
                 if r["status"] == "Nouveau":
-                    if act.button("✓ Accuser réception", key=f"ack_over_{rid}", type="primary", use_container_width=True):
+                    if act.button("✓ " + tr("ack_button"), key=f"ack_{rid}", type="primary", use_container_width=True):
                         change_status(rid, "Nouveau", "Accusé", "acknowledged_at")
-                        st.session_state["selected_referral_id"] = rid
+                        st.session_state["open_referral_id"] = rid
                         st.rerun(scope="fragment")
                 elif r["status"] == "Accusé":
-                    if act.button("✓ Enregistrer l’arrivée", key=f"arr_over_{rid}", type="primary", use_container_width=True):
+                    if act.button("✓ " + tr("arrival_button"), key=f"arr_{rid}", type="primary", use_container_width=True):
                         change_status(rid, "Accusé", "Arrivé", "arrived_at")
-                        st.session_state["selected_referral_id"] = rid
+                        st.session_state["open_referral_id"] = rid
                         st.rerun(scope="fragment")
                 else:
-                    act.caption("Arrivée enregistrée")
-                if view.button("Voir les détails", key=f"view_{rid}", use_container_width=True):
-                    st.session_state["selected_referral_id"] = rid
+                    act.caption(tr("arrived"))
+                open_now = st.session_state.get("open_referral_id") == rid
+                if view.button(tr("hide_details") if open_now else tr("details"), key=f"view_{rid}", use_container_width=True):
+                    st.session_state["open_referral_id"] = None if open_now else rid
                     st.rerun(scope="fragment")
 
-                if st.session_state.get("selected_referral_id") == rid:
+                if open_now:
                     st.divider()
-                    st.markdown("**Détails de la référence**")
-                    st.write(f"**Médicament mentionné :** {r['treatment'] or 'Non précisé'}")
+                    left, right = st.columns(2)
+                    with left:
+                        st.write(f"**{tr('facility')}:** {r['facility'] or r['sender']}")
+                        if is_baby:
+                            st.write(f"**{tr('baby_age')}:** {age_days(r['original'])}")
+                        else:
+                            st.write(f"**{tr('gestation')}:** {translated_value(r['gestation'])}")
+                            st.write(f"**{tr('bp')}:** {translated_value(r['bp'])}")
+                    with right:
+                        st.write(f"**{tr('transport')}:** {translated_value(r['transport'])}")
+                        st.write(f"**{tr('departure')}:** {translated_value(r['departure'])}")
+                        st.write(f"**{tr('treatment')}:** {translated_value(r['treatment'])}")
                     x, y, z = st.columns(3)
-                    x.caption("Reçue"); x.write(readable_time(r["received_at"]))
-                    y.caption("Accusée"); y.write(readable_time(r["acknowledged_at"]))
-                    z.caption("Arrivée"); z.write(readable_time(r["arrived_at"]))
-                    with st.expander("SMS original — à vérifier"):
+                    x.caption(tr("received")); x.write(time_local(r["received_at"]))
+                    y.caption(tr("ack_time")); y.write(time_local(r["acknowledged_at"]))
+                    z.caption(tr("arrival_time")); z.write(time_local(r["arrived_at"]))
+                    with st.expander(tr("sms_original")):
                         st.code(r["original"], language=None)
-                    st.caption("Extraction non vérifiée. Ne jamais retarder des soins urgents.")
+                    st.caption(tr("safety"))
                     if r["status"] == "Arrivé":
-                        st.markdown("**Identification à l’arrivée**")
-                        st.write(f"Nom fictif : {r['patient_name'] or 'Non renseigné'}")
-                        st.write(f"Statut : {r['identity_status'] or 'En attente'}")
+                        st.markdown("#### " + tr("identity_section"))
+                        st.write(f"**{tr('patient_name')}:** {r['patient_name'] or tr('no_name')}")
+                        st.write(f"**{tr('verification')}:** {translated_value(r['identity_status'] or 'En attente')}")
                         types = ["Non précisé", "Mère", "Nouveau-né"]
                         states = ["En attente", "Identité incertaine", "Identité vérifiée"]
+                        type_keys = ["unknown_type", "mother", "newborn"]
+                        state_keys = ["pending", "uncertain", "verified"]
                         with st.form(key=f"identity_{rid}"):
-                            ptype = st.selectbox("Type de patient", types, index=types.index(r["patient_type"]) if r["patient_type"] in types else 0)
-                            pname = st.text_input("Nom fictif du patient", value=r["patient_name"] or "", max_chars=100)
-                            identity = st.selectbox("Statut de vérification", states, index=states.index(r["identity_status"]) if r["identity_status"] in states else 0)
-                            verified = st.checkbox("Je confirme avoir vérifié l’identité dans ce scénario fictif")
-                            if st.form_submit_button("Enregistrer l’identification", use_container_width=True):
+                            ptype = st.selectbox(tr("patient_type"), types,
+                                index=types.index(r["patient_type"]) if r["patient_type"] in types else 0,
+                                format_func=lambda v: tr(type_keys[types.index(v)]))
+                            pname = st.text_input(tr("patient_name"), value=r["patient_name"] or "", max_chars=100)
+                            identity = st.selectbox(tr("verification"), states,
+                                index=states.index(r["identity_status"]) if r["identity_status"] in states else 0,
+                                format_func=lambda v: tr(state_keys[states.index(v)]))
+                            verified = st.checkbox(tr("verified_check"))
+                            if st.form_submit_button(tr("save_identity"), use_container_width=True):
                                 if identity == "Identité vérifiée" and (not pname.strip() or not verified):
-                                    st.error("Renseignez un nom fictif et confirmez la vérification.")
+                                    st.error(tr("verify_error"))
                                 else:
                                     save_identity(rid, pname, identity, ptype)
                                     st.rerun(scope="fragment")
 
-        st.subheader("Références actives")
+        st.subheader(tr("active"))
         if not active:
-            st.info("Aucune référence active.")
+            st.info(tr("none_active"))
         for r in active:
-            overview(r)
-
-        with st.expander(f"Références arrivées ({len(arrived)})"):
+            card(r)
+        with st.expander(tr("arrived_section", n=len(arrived))):
             if not arrived:
-                st.caption("Aucune arrivée enregistrée.")
+                st.caption(tr("none_arrived"))
             for r in arrived:
-                overview(r)
+                card(r)
 
-        # Details are displayed inline within the corresponding referral card.
     live_dashboard()
 
