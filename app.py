@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from zoneinfo import ZoneInfo
 import streamlit as st
 from app_core import connect, extract, insert_referral, change_status
@@ -37,6 +38,35 @@ def ensure_identity_columns():
 
     finally:
         con.close()
+
+
+def save_identity(ref_id, patient_name, identity_status, patient_type):
+    con = connect()
+    try:
+        con.execute(
+            '''UPDATE referrals
+               SET patient_name=?, identity_status=?, patient_type=?
+               WHERE id=? AND status='Arrivé' ''',
+            (patient_name.strip() or None, identity_status, patient_type, ref_id)
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def inferred_newborn(row):
+    if row['patient_type'] == 'Nouveau-né':
+        return True
+    if row['patient_type'] == 'Mère':
+        return False
+    return bool(re.search(r'\\b(?:nouveau[- ]n[eé]|nourrisson|b[eé]b[eé])\\b',
+                          row['original'], re.IGNORECASE))
+
+
+def newborn_age(message):
+    match = re.search(r'\\b(?:de|[aâ]g[eé] de)\\s*(\\d{1,2})\\s*(?:jours?|j)\\b',
+                      message, re.IGNORECASE)
+    return f'{match.group(1)} jours' if match else 'Non précisé'
 
 
 ensure_identity_columns()
@@ -149,7 +179,12 @@ with dashboard_tab:
         for r in filtered:
             status = r['status']
             wait_seconds = seconds_between(r['received_at'], datetime.now(timezone.utc).isoformat()) if status == 'Nouveau' else None
-            label = f"#{r['id']} · {r['facility'] or r['sender']} · {r['concern'] or 'Motif non précisé'} · {status}"
+            baby = inferred_newborn(r)
+            patient_label = r['patient_type'] if r['patient_type'] in ('Mère', 'Nouveau-né') else ('Nouveau-né présumé' if baby else 'Type à confirmer')
+            identity_label = r['identity_status'] or 'Identité non vérifiée'
+            label = f"#{r['id']} · {r['facility'] or r['sender']} · {patient_label} · {r['concern'] or 'Motif non précisé'} · {status}"
+            if status == 'Arrivé':
+                label += f" · {identity_label}"
             with st.expander(label, expanded=status == 'Nouveau'):
                 if wait_seconds is not None:
                     if wait_seconds >= 600:
@@ -161,8 +196,12 @@ with dashboard_tab:
                 left, right = st.columns(2)
                 with left:
                     st.write(f"**Centre :** {r['facility'] or r['sender']}")
-                    st.write(f"**Grossesse :** {r['gestation'] or 'Non précisée'}")
-                    st.write(f"**TA :** {r['bp'] or 'Non précisée'}")
+                    if baby:
+                        st.write(f"**Âge du nouveau-né (déclaré) :** {newborn_age(r['original'])}")
+                        st.write("**Type de patient :** Nouveau-né présumé — à confirmer" if r['patient_type'] != 'Nouveau-né' else "**Type de patient :** Nouveau-né (saisi à l'arrivée)")
+                    else:
+                        st.write(f"**Grossesse :** {r['gestation'] or 'Non précisée'}")
+                        st.write(f"**TA :** {r['bp'] or 'Non précisée'}")
                 with right:
                     st.write(f"**Transport :** {r['transport'] or 'Non précisé'}")
                     st.write(f"**Départ :** {r['departure'] or 'Non précisé'}")
@@ -189,6 +228,9 @@ with dashboard_tab:
                 else:
                     st.success('Arrivée enregistrée')
                     st.markdown('#### Identification à l’arrivée')
+                    if r['patient_name']:
+                        st.write(f"**Nom fictif enregistré :** {r['patient_name']}")
+                    st.write(f"**Statut :** {r['identity_status'] or 'En attente'}")
                     st.caption('Vérifier l’identité avec la personne, les accompagnants et les documents disponibles. Le numéro de référence n’est pas une preuve d’identité.')
                     with st.form(key=f"identity_{r['id']}"):
                         ptype = st.selectbox(
