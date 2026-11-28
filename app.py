@@ -272,7 +272,7 @@ with dashboard_tab:
         c.metric("🟢 " + tr("arrived"), sum(r["status"] == "Arrivé" for r in rows))
         active = [r for r in rows if r["status"] != "Arrivé"]
         arrived = [r for r in rows if r["status"] == "Arrivé"]
-        active.sort(key=lambda r: (r["status"] != "Nouveau", r["received_at"] if r["status"] == "Nouveau" else "", -r["id"]))
+        active.sort(key=lambda r: -r["id"])  # Stable newest-first order, regardless of acknowledgement
 
         def card(r):
             rid = r["id"]
@@ -391,5 +391,4 @@ with dashboard_tab:
                 card(r)
 
     live_dashboard()
-
 
