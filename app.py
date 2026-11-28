@@ -185,7 +185,7 @@ with dashboard_tab:
             label = f"#{r['id']} · {r['facility'] or r['sender']} · {patient_label} · {r['concern'] or 'Motif non précisé'} · {status}"
             if status == 'Arrivé':
                 label += f" · {identity_label}"
-            with st.expander(label, expanded=status == 'Nouveau'):
+            with st.expander(label, expanded=True):
                 if wait_seconds is not None:
                     if wait_seconds >= 600:
                         st.error(f'🔴 Sans accusé depuis {duration(wait_seconds)} — vérifier la communication.')
