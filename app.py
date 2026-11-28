@@ -137,116 +137,134 @@ with simulator_tab:
             ref_id = insert_referral(sender.strip(), message.strip())
             st.success(f'Référence fictive #{ref_id} créée. Ouvrez « Tableau de bord ».')
 
-with dashboard_tab:
-    st.caption('Actualisation toutes les 5 secondes. Les alertes à 5 et 10 minutes sont des seuils de démonstration, pas des règles de triage clinique.')
 
-    @st.fragment(run_every='5s')
+with dashboard_tab:
+    st.caption("Actualisation toutes les 5 secondes. Les alertes concernent la communication, pas la gravité clinique.")
+
+    @st.fragment(run_every="5s")
     def live_dashboard():
         con = connect()
         try:
-            rows = con.execute('SELECT * FROM referrals ORDER BY id DESC').fetchall()
+            rows = con.execute("SELECT * FROM referrals ORDER BY id DESC").fetchall()
         finally:
             con.close()
 
         a, b, c = st.columns(3)
-        a.metric('🟠 Nouvelles', sum(r['status'] == 'Nouveau' for r in rows))
-        b.metric('🔵 Accusées', sum(r['status'] == 'Accusé' for r in rows))
-        c.metric('🟢 Arrivées', sum(r['status'] == 'Arrivé' for r in rows))
+        a.metric("🟠 Nouvelles", sum(r["status"] == "Nouveau" for r in rows))
+        b.metric("🔵 Accusées", sum(r["status"] == "Accusé" for r in rows))
+        c.metric("🟢 Arrivées", sum(r["status"] == "Arrivé" for r in rows))
 
-        filter_status = st.selectbox('Filtrer les références', ['Toutes', 'Nouveau', 'Accusé', 'Arrivé'], key='referral_filter')
-        filtered = [r for r in rows if filter_status == 'Toutes' or r['status'] == filter_status]
-        if not filtered:
-            st.info('Aucune référence dans ce filtre. Choisissez « Toutes » ou créez un SMS fictif.')
-            return
+        active = [r for r in rows if r["status"] != "Arrivé"]
+        arrived = [r for r in rows if r["status"] == "Arrivé"]
+        active.sort(key=lambda r: (r["status"] != "Nouveau", r["received_at"] if r["status"] == "Nouveau" else "", -r["id"]))
 
-        ids = [r['id'] for r in filtered]
-        # Stable session selection; refreshes do not change the selected referral.
-        if st.session_state.get('selected_referral_id') not in ids:
-            st.session_state['selected_referral_id'] = ids[0]
-
-        list_col, detail_col = st.columns([1, 2.15], gap='large')
-        with list_col:
-            st.markdown('#### Références')
-            for r in filtered:
-                active = r['id'] == st.session_state['selected_referral_id']
-                label = f"{'● ' if active else ''}#{r['id']} · {r['facility'] or r['sender']} · {r['status']}"
-                if st.button(label, key=f"select_{r['id']}", use_container_width=True, type='primary' if active else 'secondary'):
-                    st.session_state['selected_referral_id'] = r['id']
-                    st.rerun(scope='fragment')
-                st.caption(r['concern'] or 'Motif non précisé')
-
-        r = next(x for x in filtered if x['id'] == st.session_state['selected_referral_id'])
-        status = r['status']
-        baby = is_neonatal_referral(r)
-        patient_label = r['patient_type'] if r['patient_type'] in ('Mère', 'Nouveau-né') else ('Nouveau-né présumé' if baby else 'Type à confirmer')
-        with detail_col:
-            st.markdown(f"### Référence #{r['id']} · {r['facility'] or r['sender']}")
-            st.write(f"**{r['concern'] or 'Motif non précisé'}** · {patient_label} · **{status}**")
-            if status == 'Arrivé':
-                st.write(f"**Identification :** {r['identity_status'] or 'En attente'}")
-            if status == 'Nouveau':
-                wait_seconds = seconds_between(r['received_at'], datetime.now(timezone.utc).isoformat())
-                if wait_seconds is not None and wait_seconds >= 600:
-                    st.error(f'🔴 Sans accusé depuis {duration(wait_seconds)} — vérifier la communication.')
-                elif wait_seconds is not None and wait_seconds >= 300:
-                    st.warning(f'🟠 Sans accusé depuis {duration(wait_seconds)}.')
-                else:
-                    st.info(f'En attente d’accusé · {duration(wait_seconds)}')
-
-            left, right = st.columns(2)
-            with left:
-                st.write(f"**Centre :** {r['facility'] or r['sender']}")
+        def overview(r):
+            rid = r["id"]
+            baby = is_neonatal_referral(r)
+            with st.container(border=True):
+                head, stat = st.columns([4, 1])
+                head.markdown(f"**#{rid} · {r['facility'] or r['sender']} · {r['concern'] or 'Motif non précisé'}**")
+                stat.write(f"**{r['status']}**")
+                details = []
                 if baby:
-                    st.write(f"**Âge du nouveau-né (déclaré) :** {newborn_age(r['original'])}")
-                    st.caption('Type déduit du SMS, à confirmer si non enregistré.')
+                    details.append("Nouveau-né présumé")
+                    details.append(newborn_age(r["original"]))
                 else:
-                    st.write(f"**Grossesse :** {r['gestation'] or 'Non précisée'}")
-                    st.write(f"**TA :** {r['bp'] or 'Non précisée'}")
-            with right:
-                st.write(f"**Transport :** {r['transport'] or 'Non précisé'}")
-                st.write(f"**Départ :** {r['departure'] or 'Non précisé'}")
-                st.write(f"**Médicament mentionné :** {r['treatment'] or 'Non précisé'}")
+                    if r["gestation"]:
+                        details.append(r["gestation"])
+                    if r["bp"]:
+                        details.append("TA " + r["bp"])
+                if r["transport"]:
+                    details.append(r["transport"])
+                if r["departure"]:
+                    details.append("Départ " + r["departure"])
+                st.caption(" · ".join(details))
+                if r["status"] == "Nouveau":
+                    waited = seconds_between(r["received_at"], datetime.now(timezone.utc).isoformat())
+                    if waited is not None and waited >= 600:
+                        st.error(f"🔴 Sans accusé depuis {duration(waited)}")
+                    elif waited is not None and waited >= 300:
+                        st.warning(f"🟠 Sans accusé depuis {duration(waited)}")
+                    elif waited is not None:
+                        st.caption(f"En attente d’accusé : {duration(waited)}")
+                if r["status"] == "Arrivé":
+                    st.caption("Identité : " + (r["identity_status"] or "En attente"))
+                act, view = st.columns([1, 1])
+                if r["status"] == "Nouveau":
+                    if act.button("✓ Accuser réception", key=f"ack_over_{rid}", type="primary", use_container_width=True):
+                        change_status(rid, "Nouveau", "Accusé", "acknowledged_at")
+                        st.session_state["selected_referral_id"] = rid
+                        st.rerun(scope="fragment")
+                elif r["status"] == "Accusé":
+                    if act.button("✓ Enregistrer l’arrivée", key=f"arr_over_{rid}", type="primary", use_container_width=True):
+                        change_status(rid, "Accusé", "Arrivé", "arrived_at")
+                        st.session_state["selected_referral_id"] = rid
+                        st.rerun(scope="fragment")
+                else:
+                    act.caption("Arrivée enregistrée")
+                if view.button("Voir les détails", key=f"view_{rid}", use_container_width=True):
+                    st.session_state["selected_referral_id"] = rid
+                    st.rerun(scope="fragment")
 
-            st.markdown('**Chronologie (heure locale de Vanga)**')
-            x, y, z = st.columns(3)
-            x.caption('Reçue'); x.write(readable_time(r['received_at']))
-            y.caption('Accusée'); y.write(readable_time(r['acknowledged_at']))
-            z.caption('Arrivée'); z.write(readable_time(r['arrived_at']))
-            if r['acknowledged_at']:
-                st.caption(f"Délai réception → accusé : {duration(seconds_between(r['received_at'], r['acknowledged_at']))}")
-            with st.expander('Afficher le SMS original'):
-                st.code(r['original'], language=None)
-            st.caption('Informations extraites non vérifiées. Ne jamais retarder les soins urgents pour ce logiciel.')
+        st.subheader("Références actives")
+        if not active:
+            st.info("Aucune référence active.")
+        for r in active:
+            overview(r)
 
-            if status == 'Nouveau':
-                if st.button('✓ Accuser réception', key=f"ack_{r['id']}", type='primary', use_container_width=True):
-                    change_status(r['id'], 'Nouveau', 'Accusé', 'acknowledged_at')
-                    st.rerun(scope='fragment')
-            elif status == 'Accusé':
-                st.info(f"SMS de confirmation simulé pour la référence #{r['id']}. Aucun SMS réel envoyé.")
-                if st.button('✓ Enregistrer l’arrivée', key=f"arr_{r['id']}", type='primary', use_container_width=True):
-                    change_status(r['id'], 'Accusé', 'Arrivé', 'arrived_at')
-                    st.rerun(scope='fragment')
+        with st.expander(f"Références arrivées ({len(arrived)})"):
+            if not arrived:
+                st.caption("Aucune arrivée enregistrée.")
+            for r in arrived:
+                overview(r)
+
+        selected = next((r for r in rows if r["id"] == st.session_state.get("selected_referral_id")), None)
+        if selected is None:
+            st.caption("Cliquez sur « Voir les détails » pour consulter une référence.")
+            return
+        r = selected
+        baby = is_neonatal_referral(r)
+        st.divider()
+        st.subheader(f"Fiche détaillée · Référence #{r['id']}")
+        st.caption("Cette fiche reste sélectionnée pendant les mises à jour.")
+        left, right = st.columns(2)
+        with left:
+            st.write(f"**Centre :** {r['facility'] or r['sender']}")
+            st.write(f"**Motif :** {r['concern'] or 'Non précisé'}")
+            if baby:
+                st.write(f"**Âge du nouveau-né (déclaré) :** {newborn_age(r['original'])}")
             else:
-                st.success('Arrivée enregistrée')
-                st.markdown('#### Identification à l’arrivée')
-                st.write(f"**Nom fictif :** {r['patient_name'] or 'Non renseigné'}")
-                st.write(f"**Statut :** {r['identity_status'] or 'En attente'}")
-                st.caption('La vérification doit se faire avec la personne, les accompagnants et les documents disponibles. Le code de référence ne prouve pas l’identité.')
-                types = ['Non précisé', 'Mère', 'Nouveau-né']
-                states = ['En attente', 'Identité incertaine', 'Identité vérifiée']
-                with st.form(key=f"identity_{r['id']}"):
-                    ptype = st.selectbox('Type de patient', types, index=types.index(r['patient_type']) if r['patient_type'] in types else 0)
-                    pname = st.text_input('Nom fictif du patient', value=r['patient_name'] or '', max_chars=100)
-                    identity = st.selectbox('Statut de vérification', states, index=states.index(r['identity_status']) if r['identity_status'] in states else 0)
-                    verified = st.checkbox('Je confirme avoir vérifié l’identité dans ce scénario fictif')
-                    submitted = st.form_submit_button('Enregistrer l’identification', use_container_width=True)
-                    if submitted:
-                        if identity == 'Identité vérifiée' and (not pname.strip() or not verified):
-                            st.error('Pour confirmer l’identité, renseignez un nom fictif et cochez la vérification.')
-                        else:
-                            save_identity(r['id'], pname, identity, ptype)
-                            st.rerun(scope='fragment')
+                st.write(f"**Grossesse :** {r['gestation'] or 'Non précisée'}")
+                st.write(f"**TA :** {r['bp'] or 'Non précisée'}")
+        with right:
+            st.write(f"**Transport :** {r['transport'] or 'Non précisé'}")
+            st.write(f"**Départ :** {r['departure'] or 'Non précisé'}")
+            st.write(f"**Médicament mentionné :** {r['treatment'] or 'Non précisé'}")
+        st.markdown("**Chronologie (heure locale de Vanga)**")
+        x, y, z = st.columns(3)
+        x.caption("Reçue"); x.write(readable_time(r["received_at"]))
+        y.caption("Accusée"); y.write(readable_time(r["acknowledged_at"]))
+        z.caption("Arrivée"); z.write(readable_time(r["arrived_at"]))
+        with st.expander("SMS original — à vérifier"):
+            st.code(r["original"], language=None)
+        st.caption("Extraction non vérifiée. Ne jamais retarder des soins urgents pour ce logiciel.")
+
+        if r["status"] == "Arrivé":
+            st.markdown("#### Identification à l’arrivée")
+            st.write(f"**Nom fictif :** {r['patient_name'] or 'Non renseigné'}")
+            st.write(f"**Statut :** {r['identity_status'] or 'En attente'}")
+            types = ["Non précisé", "Mère", "Nouveau-né"]
+            states = ["En attente", "Identité incertaine", "Identité vérifiée"]
+            with st.form(key=f"identity_{r['id']}"):
+                ptype = st.selectbox("Type de patient", types, index=types.index(r["patient_type"]) if r["patient_type"] in types else 0)
+                pname = st.text_input("Nom fictif du patient", value=r["patient_name"] or "", max_chars=100)
+                identity = st.selectbox("Statut de vérification", states, index=states.index(r["identity_status"]) if r["identity_status"] in states else 0)
+                verified = st.checkbox("Je confirme avoir vérifié l’identité dans ce scénario fictif")
+                if st.form_submit_button("Enregistrer l’identification", use_container_width=True):
+                    if identity == "Identité vérifiée" and (not pname.strip() or not verified):
+                        st.error("Pour confirmer l’identité, renseignez un nom fictif et cochez la vérification.")
+                    else:
+                        save_identity(r["id"], pname, identity, ptype)
+                        st.rerun(scope="fragment")
 
     live_dashboard()
-
