@@ -3,6 +3,31 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 from app_core import connect, extract, insert_referral, change_status
 
+def ensure_identity_columns():
+    # Compatible with the existing shared demo database.
+    con = connect()
+    try:
+        existing = {row['name'] for row in con.execute('PRAGMA table_info(referrals)')}
+        for col in ('patient_name', 'identity_status', 'patient_type'):
+            if col not in existing:
+                con.execute(f'ALTER TABLE referrals ADD COLUMN {col} TEXT')
+        con.commit()
+    finally:
+        con.close()
+
+def save_identity(ref_id, patient_name, identity_status, patient_type):
+    con = connect()
+    try:
+        con.execute(
+            'UPDATE referrals SET patient_name=?, identity_status=?, patient_type=? WHERE id=? AND status=?',
+            (patient_name.strip() or None, identity_status, patient_type, ref_id, 'Arrivé')
+        )
+        con.commit()
+    finally:
+        con.close()
+
+ensure_identity_columns()
+
 VANGA_TZ = ZoneInfo('Africa/Kinshasa')
 EXAMPLES = {
     'Hypertension pendant la grossesse': ('HC07', 'Femme enceinte de 35 semaines, TA 180/110, maux de tête sévères. Sulfate de magnésium administré. Départ en moto depuis HC07 à 10h20.'),
@@ -47,7 +72,7 @@ st.warning('Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne s
 
 with st.expander('ℹ️ Comment tester cette démonstration', expanded=True):
     st.markdown('**1.** Ouvrez **Simulateur SMS** et choisissez un exemple.  **2.** Cliquez sur **Simuler la réception**.  **3.** Revenez au **Tableau de bord**, accusez réception puis enregistrez l’arrivée.')
-    st.caption('Les SMS sont simulés dans le navigateur. Le site public utilise une base de données de démonstration temporaire et partagée entre visiteurs.')
+    st.caption('Les SMS sont simulés dans le navigateur. Le site public utilise une base de données de démonstration temporaire et partagée entre visiteurs. Les noms fictifs sont saisis uniquement après l’arrivée.')
 
 with st.sidebar:
     st.subheader('Outils de démonstration')
@@ -150,4 +175,34 @@ with dashboard_tab:
                         st.rerun(scope='fragment')
                 else:
                     st.success('Arrivée enregistrée')
+                    st.markdown('#### Identification à l’arrivée')
+                    st.caption('Vérifier l’identité avec la personne, les accompagnants et les documents disponibles. Le numéro de référence n’est pas une preuve d’identité.')
+                    with st.form(key=f"identity_{r['id']}"):
+                        ptype = st.selectbox(
+                            'Type de patient',
+                            ['Non précisé', 'Mère', 'Nouveau-né'],
+                            index=['Non précisé', 'Mère', 'Nouveau-né'].index(r['patient_type']) if r['patient_type'] in ('Non précisé', 'Mère', 'Nouveau-né') else 0
+                        )
+                        pname = st.text_input(
+                            'Nom fictif du patient (facultatif)',
+                            value=r['patient_name'] or '',
+                            max_chars=100
+                        )
+                        identity = st.selectbox(
+                            'Statut de vérification',
+                            ['En attente', 'Identité incertaine', 'Identité vérifiée'],
+                            index=['En attente', 'Identité incertaine', 'Identité vérifiée'].index(r['identity_status']) if r['identity_status'] in ('En attente', 'Identité incertaine', 'Identité vérifiée') else 0
+                        )
+                        verified = st.checkbox('Je confirme avoir vérifié l’identité dans ce scénario fictif', value=False)
+                        submitted = st.form_submit_button('Enregistrer l’identification')
+                        if submitted:
+                            if identity == 'Identité vérifiée' and (not pname.strip() or not verified):
+                                st.error('Pour marquer « Identité vérifiée », saisir un nom fictif et confirmer la vérification.')
+                            else:
+                                save_identity(r['id'], pname, identity, ptype)
+                                st.success('Identification fictive enregistrée.')
+                                st.rerun(scope='fragment')
+                    if r['identity_status']:
+                        st.caption(f"Statut enregistré : {r['identity_status']} · {r['patient_type'] or 'Type non précisé'}")
+
     live_dashboard()
