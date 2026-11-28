@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup
+from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, record_operational_feedback, proposed_visit_week
 
 st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
 
@@ -43,8 +43,24 @@ CASES = [
      "Femme enceinte de 38 semaines, saignement vaginal abondant. TA 90/60. Ocytocine administrée. Départ en moto depuis HC12 à 11h35."),
     ("Newborn feeding difficulty", "Difficulté à téter du nouveau-né", "CS05",
      "Nouveau-né de 3 jours, ne tète plus, très faible. Gentamicine non administrée. Transfert depuis CS05 en voiture."),
+    ("Planned high-risk pregnancy", "Grossesse à risque — référence planifiée", "HC12",
+     "Patiente AM, 29 ans, enceinte de 30 SA. Antécédent de césarienne. Référence planifiée depuis HC12 pour évaluation vers 36 SA. Pas de symptôme aigu signalé."),
 ]
 UI = {
+    "pathway": ("Referral pathway (selected by sender)", "Type de référence (choisi par l’émetteur)"),
+    "emergency": ("Emergency referral", "Référence urgente"),
+    "planned": ("Planned high-risk referral", "Référence planifiée à risque"),
+    "planned_list": ("Planned high-risk referrals", "Références planifiées à risque"),
+    "planned_week": ("Proposed gestational week", "Semaine de grossesse proposée"),
+    "planned_warning": ("A proposed week is NOT a confirmed appointment. Timing requires clinical agreement.", "La semaine proposée n’est PAS un rendez-vous confirmé. Le calendrier exige un accord clinique."),
+    "appointment": ("Appointment status", "Statut du rendez-vous"),
+    "confirmed_week": ("Confirmed visit week (if agreed)", "Semaine de visite confirmée (si convenue)"),
+    "save_appointment": ("Save appointment response", "Enregistrer la réponse du rendez-vous"),
+    "feedback": ("Operational feedback to sending centre", "Retour opérationnel au centre émetteur"),
+    "feedback_status": ("Feedback status", "Statut du retour"),
+    "save_feedback": ("Record feedback status", "Enregistrer le statut du retour"),
+    "feedback_warning": ("Recording feedback does not send an SMS. Mark delivered only after independently confirming delivery.", "Enregistrer un retour n’envoie aucun SMS. Ne marquez « transmis » qu’après confirmation indépendante."),
+    "planned_no_alert": ("Planned referrals do not use emergency acknowledgement reminders.", "Les références planifiées n’utilisent pas les rappels d’urgence."),
     "subtitle": ("Maternal and newborn referral coordination · Demonstration", "Coordination des références maternelles et néonatales · Démonstration"),
     "warning": ("Fictional data only. No real SMS is sent or received. Do not enter real patient information.", "Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne saisissez aucune information de patient réel."),
     "help": ("How to test", "Comment tester"),
@@ -246,6 +262,10 @@ with simulator_tab:
         st.session_state["case_index"] = case_index
         st.session_state["sender_text"] = CASES[case_index][2]
         st.session_state["sms_text"] = CASES[case_index][3]
+    pathway = st.radio(tr("pathway"), ["emergency", "planned"],
+        index=1 if case_index == 3 else 0,
+        format_func=lambda v: tr(v), horizontal=True,
+        key=f"pathway_{case_index}")
     sender = st.text_input(tr("sender"), key="sender_text")
     message = st.text_area(tr("message"), key="sms_text", height=125)
     fields = extract(message)
@@ -258,12 +278,16 @@ with simulator_tab:
     st.write(f"**{tr('initials')}:** {extras['patient_initials'] or tr('missing')}")
     st.write(f"**{tr('age')}:** {extras['patient_age'] or tr('missing')}")
     st.write(f"**{tr('attempt')}:** {extras['attempt_time'] or tr('missing')}")
+    if pathway == "planned":
+        week = proposed_visit_week(message)
+        st.write(f"**{tr('planned_week')}:** {week if week is not None else tr('missing')}")
+        st.info(tr("planned_warning"))
     st.caption(tr("caution"))
     if st.button("📨 " + tr("submit"), type="primary"):
         if not sender.strip() or not message.strip():
             st.error(tr("need_fields"))
         else:
-            ref_id = insert_referral(sender.strip(), message.strip())
+            ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway)
             st.success(tr("created", id=ref_id))
 
 with dashboard_tab:
@@ -283,7 +307,8 @@ with dashboard_tab:
         a.metric("🟠 " + tr("new"), sum(r["status"] == "Nouveau" for r in rows))
         b.metric("🔵 " + tr("ack"), sum(r["status"] == "Accusé" for r in rows))
         c.metric("🟢 " + tr("arrived"), sum(r["status"] == "Arrivé" for r in rows))
-        active = [r for r in rows if r["status"] != "Arrivé"]
+        active = [r for r in rows if r["status"] != "Arrivé" and r["referral_pathway"] != "planned"]
+        planned = [r for r in rows if r["status"] != "Arrivé" and r["referral_pathway"] == "planned"]
         arrived = [r for r in rows if r["status"] == "Arrivé"]
         active.sort(key=lambda r: -r["id"])  # Stable newest-first order, regardless of acknowledgement
 
@@ -324,7 +349,12 @@ with dashboard_tab:
                 if r["status"] == "Arrivé":
                     st.caption(tr("identity") + ": " + translated_value(r["identity_status"] or "En attente"))
                 act, view = st.columns(2)
-                if r["status"] == "Nouveau":
+                if r["referral_pathway"] == "planned" and r["status"] == "Nouveau":
+                    if act.button("✓ " + tr("ack_button"), key=f"planned_ack_{rid}", use_container_width=True):
+                        change_status(rid, "Nouveau", "Accusé", "acknowledged_at")
+                        st.session_state["open_referral_id"] = rid
+                        st.rerun(scope="fragment")
+                elif r["status"] == "Nouveau":
                     if act.button("✓ " + tr("ack_button"), key=f"ack_{rid}", type="primary", use_container_width=True):
                         change_status(rid, "Nouveau", "Accusé", "acknowledged_at")
                         st.session_state["open_referral_id"] = rid
@@ -393,6 +423,50 @@ with dashboard_tab:
                     else:
                         st.caption("Callback number not available — use verified facility directory." if lang == "English"
                                    else "Numéro de rappel indisponible — consulter le répertoire vérifié du centre.")
+                    if r["referral_pathway"] == "planned":
+                        st.markdown("#### " + tr("appointment"))
+                        st.caption(tr("planned_warning"))
+                        st.write(f"**{tr('planned_week')}:** {r['proposed_week'] or tr('missing')}")
+                        appt_codes = ["Awaiting scheduling", "Appointment confirmed", "Clarification needed"]
+                        appt_labels = {
+                            "Awaiting scheduling": ("Awaiting scheduling", "En attente de planification"),
+                            "Appointment confirmed": ("Appointment confirmed", "Rendez-vous confirmé"),
+                            "Clarification needed": ("Clarification needed", "Précisions nécessaires"),
+                        }
+                        with st.form(key=f"appt_{rid}"):
+                            status_appt = st.selectbox(tr("appointment"), appt_codes,
+                                index=appt_codes.index(r["appointment_status"]) if r["appointment_status"] in appt_codes else 0,
+                                format_func=lambda v: appt_labels[v][0 if lang == "English" else 1])
+                            confirmed = st.number_input(tr("confirmed_week"), min_value=1, max_value=43,
+                                value=int(r["confirmed_week"]) if r["confirmed_week"] else 36)
+                            if st.form_submit_button(tr("save_appointment")):
+                                update_planned(rid, status_appt, int(confirmed) if status_appt == "Appointment confirmed" else None)
+                                st.toast(tr("save_appointment"), icon="✅")
+                                st.rerun(scope="fragment")
+                        if r["appointment_status"] == "Appointment confirmed":
+                            st.write(f"**{tr('confirmed_week')}:** {r['confirmed_week']}")
+                    st.markdown("#### " + tr("feedback"))
+                    st.caption(tr("feedback_warning"))
+                    feedback_options = ["Not recorded", "Prepared", "Delivered", "Unable to contact"]
+                    feedback_labels = {
+                        "Not recorded": ("Not recorded", "Non enregistré"),
+                        "Prepared": ("Prepared (not delivered)", "Préparé (non transmis)"),
+                        "Delivered": ("Delivery confirmed", "Transmission confirmée"),
+                        "Unable to contact": ("Unable to contact", "Contact impossible"),
+                    }
+                    with st.form(key=f"feedback_{rid}"):
+                        feedback_choice = st.selectbox(tr("feedback_status"), feedback_options,
+                            index=feedback_options.index(r["feedback_status"]) if r["feedback_status"] in feedback_options else 0,
+                            format_func=lambda v: feedback_labels[v][0 if lang == "English" else 1])
+                        if st.form_submit_button(tr("save_feedback")):
+                            if feedback_choice == "Not recorded":
+                                st.info(tr("missing"))
+                            else:
+                                record_operational_feedback(rid, feedback_choice)
+                                st.toast(tr("save_feedback"), icon="✅")
+                                st.rerun(scope="fragment")
+                    if r["feedback_status"]:
+                        st.write(f"**{tr('feedback_status')}:** {feedback_labels.get(r['feedback_status'], (r['feedback_status'],r['feedback_status']))[0 if lang == 'English' else 1]}")
                     if r["status"] == "Arrivé":
                         st.markdown("#### " + tr("identity_section"))
                         st.write(f"**{tr('patient_name')}:** {r['patient_name'] or tr('no_name')}")
@@ -424,6 +498,11 @@ with dashboard_tab:
         if not active:
             st.info(tr("none_active"))
         for r in active:
+            card(r)
+        st.subheader(tr("planned_list"))
+        if not planned:
+            st.caption(tr("missing"))
+        for r in planned:
             card(r)
         with st.expander(
             tr("arrived_section", n=len(arrived)),
