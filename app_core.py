@@ -1,3 +1,4 @@
+
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -23,7 +24,7 @@ def connect():
     )""")
     con.execute("BEGIN IMMEDIATE")
     existing = {r[1] for r in con.execute("PRAGMA table_info(referrals)")}
-    for col in ("patient_initials","patient_age","attempt_time","callback_requested_at","callback_note","escalated_at","escalation_note"):
+    for col in ("patient_initials","patient_age","attempt_time","callback_requested_at","callback_note","escalated_at","escalation_note","referral_pathway","proposed_week","appointment_status","confirmed_week","feedback_status","feedback_recorded_at","feedback_delivered_at"):
         if col not in existing:
             con.execute(f"ALTER TABLE referrals ADD COLUMN {col} TEXT")
     con.commit()
@@ -98,16 +99,55 @@ def record_followup(ref_id, kind, note):
     finally:
         con.close()
 
-def insert_referral(sender, message):
+def proposed_visit_week(message):
+    # Reported plan only; never interpreted as a clinical recommendation.
+    match = re.search(
+        r"\b(?:vers|autour de|[aà]|pour)\s*(\d{1,2})\s*(?:sa|semaines?)\b",
+        message, re.I
+    )
+    return int(match.group(1)) if match and 1 <= int(match.group(1)) <= 43 else None
+
+def update_planned(ref_id, status, confirmed_week=None):
+    if status not in ("Awaiting scheduling", "Appointment confirmed", "Clarification needed"):
+        raise ValueError("Invalid appointment status")
+    con = connect()
+    try:
+        con.execute(
+            "UPDATE referrals SET appointment_status=?, confirmed_week=? WHERE id=? AND referral_pathway='planned'",
+            (status, confirmed_week if status == "Appointment confirmed" else None, ref_id)
+        )
+        con.commit()
+    finally:
+        con.close()
+
+def record_operational_feedback(ref_id, status):
+    if status not in ("Prepared", "Delivered", "Unable to contact"):
+        raise ValueError("Invalid feedback status")
+    con = connect()
+    try:
+        timestamp = now()
+        con.execute(
+            """UPDATE referrals SET feedback_status=?, feedback_recorded_at=?,
+            feedback_delivered_at=? WHERE id=?""",
+            (status, timestamp, timestamp if status == "Delivered" else None, ref_id)
+        )
+        con.commit()
+    finally:
+        con.close()
+
+def insert_referral(sender, message, pathway="emergency"):
+    if pathway not in ("emergency", "planned"):
+        raise ValueError("Invalid referral pathway")
     fields = extract(message)
     extras = extra_fields(message)
+    target_week = proposed_visit_week(message) if pathway == "planned" else None
     con = connect()
     try:
         cur = con.execute("""INSERT INTO referrals
-            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at,patient_initials,patient_age,attempt_time)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at,patient_initials,patient_age,attempt_time,referral_pathway,proposed_week,appointment_status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sender, message, fields["facility"], fields["gestation"], fields["bp"],
-             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now(), extras["patient_initials"], extras["patient_age"], extras["attempt_time"]))
+             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now(), extras["patient_initials"], extras["patient_age"], extras["attempt_time"], pathway, target_week, "Awaiting scheduling" if pathway == "planned" else None))
         con.commit()
         return cur.lastrowid
     finally:
