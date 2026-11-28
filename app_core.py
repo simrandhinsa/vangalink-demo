@@ -1,0 +1,96 @@
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+import streamlit as st
+
+DB = Path(__file__).with_name("referrals.db")
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def connect():
+    con = sqlite3.connect(DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("""CREATE TABLE IF NOT EXISTS referrals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender TEXT NOT NULL, original TEXT NOT NULL,
+        facility TEXT, gestation TEXT, bp TEXT, concern TEXT,
+        treatment TEXT, transport TEXT, departure TEXT,
+        status TEXT NOT NULL DEFAULT 'Nouveau',
+        received_at TEXT NOT NULL, acknowledged_at TEXT, arrived_at TEXT
+    )""")
+    con.commit()
+    return con
+
+def extract(message):
+    t = message.lower()
+    code = re.search(r"\b(hc|cs)\s*[-:]?\s*(\d+)\b", t)
+    named = re.search(r"\bcentre de sant[eé]\s+(?:de\s+|du\s+|d['’]\s*)?([a-z][a-z0-9_-]{1,24})\b", t)
+    facility = (code.group(1).upper() + code.group(2)) if code else (
+        "Centre de santé de " + named.group(1).capitalize() if named else None
+    )
+    gest = re.search(r"\b(\d{1,2})\s*(?:sa|semaines?|sem\.?|weeks?)\b", t)
+    bps = re.findall(r"\b(\d{2,3})\s*/\s*(\d{2,3})\b", t)
+    valid = list(dict.fromkeys(f"{int(a)}/{int(b)}" for a,b in bps if 50 <= int(a) <= 300 and 20 <= int(b) <= 200))
+    bp = valid[0] if len(valid) == 1 else ("Plusieurs valeurs — à vérifier" if valid else None)
+    transport = next((v for p,v in [
+        (r"\bmoto\b|motocyc", "Moto"), (r"\bambulance\b", "Ambulance"),
+        (r"\bvoiture\b|\bauto\b", "Voiture"), (r"\bv[eé]lo\b", "Vélo"),
+        (r"\b[aà] pied\b", "À pied")] if re.search(p,t)), None)
+    concern = next((v for p,v in [
+        (r"convulsion|[eé]clamps", "Convulsions / éclampsie mentionnées"),
+        (r"saign|h[eé]morrag", "Saignement mentionné"),
+        (r"c[eé]phal|maux de t[eê]te|hypertension|tension [eé]lev", "Hypertension / céphalées mentionnées"),
+        (r"ne respire pas|difficult[eé] respir|respiration difficile", "Difficulté respiratoire mentionnée"),
+        (r"ne t[eè]te (?:pas|plus)|refus de t[eé]ter|ne mange pas", "Difficulté d’alimentation mentionnée")
+    ] if re.search(p,t)), None)
+    drugs = []
+    for pattern,name in [
+        (r"\bmgso4\b|sulfate de magn[eé]sium", "Sulfate de magnésium"),
+        (r"\bgentamicine\b", "Gentamicine"),
+        (r"\bampicilline\b", "Ampicilline"),
+        (r"\bocytocine\b", "Ocytocine")
+    ]:
+        if re.search(pattern,t):
+            drugs.append(name + " (administration non vérifiée)")
+    departure_match = re.search(
+        r"\b(?:d[eé]part|parti(?:e)?|quitt[eé]|en route)\b[^.!?\n]{0,100}?\b(?:[aà]\s*)?(\d{1,2})\s*[h:]\s*(\d{2})\b", t
+    )
+    departure = None
+    if departure_match:
+        h,m = map(int,departure_match.groups())
+        if h <= 23 and m <= 59:
+            departure = f"{h:02d}h{m:02d}"
+    return dict(
+        facility=facility, gestation=f"{gest.group(1)} semaines" if gest else None,
+        bp=bp, concern=concern, treatment=" ; ".join(drugs) if drugs else None,
+        transport=transport, departure=departure
+    )
+
+def insert_referral(sender, message):
+    fields = extract(message)
+    con = connect()
+    try:
+        cur = con.execute("""INSERT INTO referrals
+            (sender,original,facility,gestation,bp,concern,treatment,transport,departure,received_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (sender, message, fields["facility"], fields["gestation"], fields["bp"],
+             fields["concern"], fields["treatment"], fields["transport"], fields["departure"], now()))
+        con.commit()
+        return cur.lastrowid
+    finally:
+        con.close()
+
+def change_status(ref_id, expected, new_status, timestamp_field):
+    con = connect()
+    try:
+        con.execute(
+            f"UPDATE referrals SET status=?, {timestamp_field}=? WHERE id=? AND status=?",
+            (new_status, now(), ref_id, expected)
+        )
+        con.commit()
+    finally:
+        con.close()
+
