@@ -137,19 +137,39 @@ def record_operational_feedback(ref_id, status):
 TIMEFRAMES = ("urgent", "today", "48h", "7d", "14d", "later", "unspecified")
 
 def extract_timeframe(message):
-    t = message.lower()
+    """Conservative extraction of explicitly requested attendance timing."""
+    text = message.lower()
+    # Split into clauses; do not treat a negated urgency statement as urgent.
+    clauses = re.split(r"[.!?;\n]+", text)
     patterns = [
-        (r"\b(?:urgence|urgent[e]?|imm[eé]diat[e]?|d[eè]s maintenant)\b", "urgent"),
+        (r"\b(?:urgence|urgent(?:e)?|imm[eé]diat(?:e)?|d[eè]s maintenant)\b", "urgent"),
         (r"\b(?:aujourd['’]hui|ce jour)\b", "today"),
         (r"\b(?:48\s*(?:h|heures?)|deux jours)\b", "48h"),
-        (r"\b(?:dans (?:les? )?(?:7 jours|une semaine)|sous une semaine)\b", "7d"),
-        (r"\b(?:dans (?:les? )?(?:14 jours|deux semaines)|dans les deux prochaines semaines)\b", "14d"),
-        (r"\b(?:vers \d{1,2}\s*(?:sa|semaines?)|plus tard)\b", "later"),
+        (r"\b(?:dans\s+(?:les?\s+)?(?:7\s+jours|une\s+semaine)|sous\s+une\s+semaine)\b", "7d"),
+        (r"\b(?:dans\s+(?:les?\s+)?(?:14\s+jours|deux\s+semaines)|dans\s+les\s+deux\s+prochaines\s+semaines)\b", "14d"),
+        (r"\b(?:vers|autour\s+de)\s*\d{1,2}\s*(?:sa|semaines?)\b", "later"),
     ]
-    for pattern, value in patterns:
-        if re.search(pattern, t):
-            return value
+    found = set()
+    for clause in clauses:
+        for pattern, category in patterns:
+            for match in re.finditer(pattern, clause):
+                before = clause[max(0, match.start() - 28):match.start()]
+                if category == "urgent" and re.search(
+                    r"(?:pas\s+d['’]?\s*|non\s+|sans\s+|aucune?\s+|pas\s+)\s*$", before
+                ):
+                    continue
+                # Avoid treating "no urgency currently" as an attendance request.
+                if category == "urgent" and re.search(
+                    r"\b(?:pas\s+d['’]?\s*urgence|non\s+urgent|sans\s+urgence|aucune\s+urgence)\b",
+                    clause
+                ):
+                    continue
+                found.add(category)
+    if len(found) == 1:
+        return next(iter(found))
+    # Unknown or conflicting timeframes should not be silently resolved.
     return "unspecified"
+
 
 def set_confirmed_timeframe(ref_id, value):
     if value not in TIMEFRAMES:
