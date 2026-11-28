@@ -280,13 +280,8 @@ with simulator_tab:
         key=f"pathway_{case_index}")
     sender = st.text_input(tr("sender"), key="sender_text")
     message = st.text_area(tr("message"), key="sms_text", height=125)
-    requested_timing = st.selectbox(
-        tr("requested_timing"),
-        list(TIMING_LABELS),
-        index=list(TIMING_LABELS).index(extract_timeframe(message)),
-        format_func=timing_label,
-        key=f"timing_{case_index}"
-    )
+    requested_timing = extract_timeframe(message)
+    st.write(f"**{tr('requested_timing')} (SMS):** {timing_label(requested_timing)}")
     fields = extract(message)
     extras = extra_fields(message)
     st.caption(tr("timing_note"))
@@ -307,7 +302,7 @@ with simulator_tab:
         if not sender.strip() or not message.strip():
             st.error(tr("need_fields"))
         else:
-            ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway, requested_timeframe=requested_timing)
+            ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway)
             st.success(tr("created", id=ref_id))
 
 with dashboard_tab:
