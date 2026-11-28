@@ -74,7 +74,7 @@ UI = {
     "submit": ("Simulate SMS receipt", "Simuler la réception"),
     "need_fields": ("Enter a sending facility and message.", "Renseignez le centre et le message."),
     "created": ("Fictional referral #{id} created. Open the dashboard.", "Référence fictive #{id} créée. Ouvrez le tableau de bord."),
-    "refresh": ("Updates every 5 seconds. The 5- and 10-minute alerts reflect communication delays, NOT clinical triage.", "Actualisation toutes les 5 secondes. Les alertes à 5 et 10 minutes concernent la communication, PAS le triage clinique."),
+    "refresh": ("Updates every 5 seconds. New referrals are highlighted immediately; reminder times are configurable and do NOT indicate clinical urgency.", "Actualisation toutes les 5 secondes. Les nouvelles références sont signalées immédiatement ; les délais de rappel sont configurables et ne représentent PAS un triage clinique."),
     "new": ("New", "Nouvelles"),
     "ack": ("Acknowledged", "Accusées"),
     "arrived": ("Arrived", "Arrivées"),
@@ -87,6 +87,11 @@ UI = {
     "details": ("Show details", "Voir les détails"),
     "hide_details": ("Hide details", "Masquer les détails"),
     "wait": ("Awaiting acknowledgement: {duration}", "En attente d’accusé : {duration}"),
+    "new_alert": ("NEW REFERRAL - acknowledgement needed", "NOUVELLE RÉFÉRENCE - accusé requis"),
+    "reminder_settings": ("Demo reminder settings (minutes)", "Réglages des rappels de démonstration (minutes)"),
+    "first_reminder": ("First reminder", "Premier rappel"),
+    "second_reminder": ("Second reminder", "Deuxième rappel"),
+    "reminder_help": ("Communication reminders only. Urgent care and phone escalation must not wait for a timer.", "Rappels de communication uniquement. Les soins urgents et les appels ne doivent pas attendre un minuteur."),
     "warning_wait": ("Unacknowledged for {duration}", "Sans accusé depuis {duration}"),
     "late_wait": ("Unacknowledged for {duration} — check communication", "Sans accusé depuis {duration} — vérifier la communication"),
     "identity": ("Identity", "Identité"),
@@ -193,6 +198,11 @@ def duration(seconds):
 with st.sidebar:
     lang = st.radio("Language / Langue", ["English", "Français"], horizontal=True)
     st.divider()
+    st.subheader(tr("reminder_settings"))
+    first_reminder = st.number_input(tr("first_reminder"), min_value=1, max_value=59, value=5, step=1, key="first_reminder")
+    second_reminder = st.number_input(tr("second_reminder"), min_value=int(first_reminder)+1, max_value=120, value=max(10, int(first_reminder)+1), step=1, key="second_reminder")
+    st.caption(tr("reminder_help"))
+    st.divider()
     st.subheader(tr("tools"))
     st.caption(tr("reset_info"))
     confirm_reset = st.checkbox(tr("confirm"))
@@ -279,11 +289,12 @@ with dashboard_tab:
                     summary.append(tr("departure") + " " + r["departure"])
                 st.caption(" · ".join(summary))
                 if r["status"] == "Nouveau":
+                    st.info("🔔 " + tr("new_alert"))
                     waiting = elapsed(r["received_at"])
                     if waiting is not None:
-                        if waiting >= 600:
+                        if waiting >= int(second_reminder) * 60:
                             st.error("🔴 " + tr("late_wait", duration=duration(waiting)))
-                        elif waiting >= 300:
+                        elif waiting >= int(first_reminder) * 60:
                             st.warning("🟠 " + tr("warning_wait", duration=duration(waiting)))
                         else:
                             st.caption(tr("wait", duration=duration(waiting)))
