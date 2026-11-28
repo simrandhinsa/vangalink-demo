@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from app_core import connect, extract, insert_referral, change_status
+from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup
 
 st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
 
@@ -101,6 +101,15 @@ UI = {
     "verification": ("Identity verification status", "Statut de vérification"),
     "verified_check": ("I confirm identity was checked in this fictional scenario", "Je confirme avoir vérifié l’identité dans ce scénario fictif"),
     "save_identity": ("Save identification", "Enregistrer l’identification"),
+    "initials": ("Patient initials (reported)", "Initiales (déclarées)"),
+    "age": ("Patient age (reported)", "Âge (déclaré)"),
+    "attempt": ("First SMS attempt (reported)", "Première tentative SMS (déclarée)"),
+    "delay": ("Approximate interval before receipt", "Intervalle approximatif avant réception"),
+    "callback": ("Request callback", "Demander un rappel"),
+    "escalate": ("Record communication escalation", "Enregistrer une escalade"),
+    "followup_note": ("Reason / note", "Motif / note"),
+    "callback_saved": ("Callback requested (not sent)", "Rappel demandé (non envoyé)"),
+    "escalation_saved": ("Escalation logged (no alert sent)", "Escalade enregistrée (aucune alerte envoyée)"),
     "identity_saved": ("Identification saved successfully.", "Identification enregistrée avec succès."),
     "ack_saved": ("Referral acknowledged.", "Référence accusée."),
     "arrival_saved": ("Arrival recorded.", "Arrivée enregistrée."),
@@ -240,11 +249,15 @@ with simulator_tab:
     sender = st.text_input(tr("sender"), key="sender_text")
     message = st.text_area(tr("message"), key="sms_text", height=125)
     fields = extract(message)
+    extras = extra_fields(message)
     st.markdown("#### " + tr("extracted"))
     left, right = st.columns(2)
     for i, key in enumerate(("facility", "gestation", "bp", "concern", "treatment", "transport", "departure")):
         with (left if i % 2 == 0 else right):
             st.write(f"**{tr(key)}:** {translated_value(fields.get(key))}")
+    st.write(f"**{tr('initials')}:** {extras['patient_initials'] or tr('missing')}")
+    st.write(f"**{tr('age')}:** {extras['patient_age'] or tr('missing')}")
+    st.write(f"**{tr('attempt')}:** {extras['attempt_time'] or tr('missing')}")
     st.caption(tr("caution"))
     if st.button("📨 " + tr("submit"), type="primary"):
         if not sender.strip() or not message.strip():
@@ -289,6 +302,10 @@ with dashboard_tab:
                         summary.append(translated_value(r["gestation"]))
                     if r["bp"]:
                         summary.append("BP " + r["bp"] if lang == "English" else "TA " + r["bp"])
+                if r["patient_initials"]:
+                    summary.append(tr("initials") + ": " + r["patient_initials"])
+                if r["patient_age"]:
+                    summary.append(str(r["patient_age"]) + (" years" if lang == "English" else " ans"))
                 if r["transport"]:
                     summary.append(translated_value(r["transport"]))
                 if r["departure"]:
@@ -342,6 +359,19 @@ with dashboard_tab:
                         st.write(f"**{tr('transport')}:** {translated_value(r['transport'])}")
                         st.write(f"**{tr('departure')}:** {translated_value(r['departure'])}")
                         st.write(f"**{tr('treatment')}:** {translated_value(r['treatment'])}")
+                    st.write(f"**{tr('initials')}:** {r['patient_initials'] or tr('missing')}")
+                    st.write(f"**{tr('age')}:** {r['patient_age'] or tr('missing')}")
+                    st.write(f"**{tr('attempt')}:** {r['attempt_time'] or tr('missing')}")
+                    if r["attempt_time"]:
+                        recv = datetime.fromisoformat(r["received_at"])
+                        if recv.tzinfo is None:
+                            recv = recv.replace(tzinfo=timezone.utc)
+                        local = recv.astimezone(VANGA_TZ)
+                        delta = local.hour * 60 + local.minute - int(r["attempt_time"][:2]) * 60 - int(r["attempt_time"][3:])
+                        if 0 <= delta <= 720:
+                            st.caption(f"{tr('delay')}: ~{delta} min (reported, same-day assumption)")
+                        else:
+                            st.caption(f"{tr('delay')}: {tr('missing')} (ambiguous date/time)")
                     x, y, z = st.columns(3)
                     x.caption(tr("received")); x.write(time_local(r["received_at"]))
                     y.caption(tr("ack_time")); y.write(time_local(r["acknowledged_at"]))
@@ -349,6 +379,19 @@ with dashboard_tab:
                     with st.expander(tr("sms_original")):
                         st.code(r["original"], language=None)
                     st.caption(tr("safety"))
+                    note = st.text_input(tr("followup_note"), key=f"followup_{rid}", max_chars=300)
+                    cb, esc = st.columns(2)
+                    if cb.button(tr("callback"), key=f"cb_{rid}", use_container_width=True):
+                        record_followup(rid, "callback", note)
+                        st.rerun(scope="fragment")
+                    if esc.button(tr("escalate"), key=f"esc_{rid}", use_container_width=True):
+                        record_followup(rid, "escalation", note)
+                        st.rerun(scope="fragment")
+                    if r["callback_requested_at"]:
+                        st.success(tr("callback_saved") + " · " + time_local(r["callback_requested_at"]))
+                        st.code(f"REF #{rid} : Merci de rappeler Vanga pour clarifier la référence.", language=None)
+                    if r["escalated_at"]:
+                        st.warning(tr("escalation_saved") + " · " + time_local(r["escalated_at"]))
                     if r["status"] == "Arrivé":
                         st.markdown("#### " + tr("identity_section"))
                         st.write(f"**{tr('patient_name')}:** {r['patient_name'] or tr('no_name')}")
@@ -391,4 +434,3 @@ with dashboard_tab:
                 card(r)
 
     live_dashboard()
-
