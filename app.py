@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, proposed_visit_week
+from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, proposed_visit_week, extract_timeframe, set_confirmed_timeframe
 
 st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
 
@@ -57,6 +57,10 @@ UI = {
     "confirmed_week": ("Confirmed visit week (if agreed)", "Semaine de visite confirmée (si convenue)"),
     "save_appointment": ("Save appointment response", "Enregistrer la réponse du rendez-vous"),
     "planned_no_alert": ("Planned referrals do not use emergency acknowledgement reminders.", "Les références planifiées n’utilisent pas les rappels d’urgence."),
+    "requested_timing": ("Requested attendance", "Délai de venue demandé"),
+    "confirmed_timing": ("Hospital-confirmed attendance window", "Délai de venue confirmé par l’hôpital"),
+    "confirm_timing": ("Save hospital response", "Enregistrer la réponse de l’hôpital"),
+    "timing_note": ("Reported timeframe, not an arrival prediction. Hospital confirmation is separate.", "Délai demandé, pas une prédiction d’arrivée. La confirmation hospitalière est distincte."),
     "subtitle": ("Maternal and newborn referral coordination · Demonstration", "Coordination des références maternelles et néonatales · Démonstration"),
     "warning": ("Fictional data only. No real SMS is sent or received. Do not enter real patient information.", "Données fictives uniquement. Aucun SMS réel envoyé ou reçu. Ne saisissez aucune information de patient réel."),
     "help": ("How to test", "Comment tester"),
@@ -143,6 +147,18 @@ UI = {
     "no_name": ("Not recorded", "Non renseigné"),
     "no_time": ("Pending", "En attente"),
 }
+TIMING_LABELS = {
+    "urgent": ("Urgent / immediate assessment requested", "Urgent / évaluation immédiate demandée"),
+    "today": ("Expected today", "Attendu aujourd’hui"),
+    "48h": ("Within 48 hours", "Sous 48 heures"),
+    "7d": ("Within 7 days", "Sous 7 jours"),
+    "14d": ("Within 2 weeks", "Sous 2 semaines"),
+    "later": ("Later / specific gestational week", "Plus tard / semaine gestationnelle"),
+    "unspecified": ("Not specified", "Non précisé"),
+}
+def timing_label(code):
+    return TIMING_LABELS.get(code or "unspecified", TIMING_LABELS["unspecified"])[0 if lang == "English" else 1]
+
 def tr(key, **kwargs):
     return UI[key][0 if lang == "English" else 1].format(**kwargs)
 
@@ -264,8 +280,16 @@ with simulator_tab:
         key=f"pathway_{case_index}")
     sender = st.text_input(tr("sender"), key="sender_text")
     message = st.text_area(tr("message"), key="sms_text", height=125)
+    requested_timing = st.selectbox(
+        tr("requested_timing"),
+        list(TIMING_LABELS),
+        index=list(TIMING_LABELS).index(extract_timeframe(message)),
+        format_func=timing_label,
+        key=f"timing_{case_index}"
+    )
     fields = extract(message)
     extras = extra_fields(message)
+    st.caption(tr("timing_note"))
     st.markdown("#### " + tr("extracted"))
     left, right = st.columns(2)
     for i, key in enumerate(("facility", "gestation", "bp", "concern", "treatment", "transport", "departure")):
@@ -283,7 +307,7 @@ with simulator_tab:
         if not sender.strip() or not message.strip():
             st.error(tr("need_fields"))
         else:
-            ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway)
+            ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway, requested_timeframe=requested_timing)
             st.success(tr("created", id=ref_id))
 
 with dashboard_tab:
@@ -315,6 +339,7 @@ with dashboard_tab:
                 heading, status_col = st.columns([4, 1])
                 heading.markdown(f"**#{rid} · {r['facility'] or r['sender']} · {translated_value(r['concern'])}**")
                 status_col.markdown("**" + {"Nouveau": tr("new"), "Accusé": tr("ack"), "Arrivé": tr("arrived")}.get(r["status"], r["status"]) + "**")
+                st.caption(f"**{tr('requested_timing')}:** {timing_label(r['requested_timeframe'])}  |  **{tr('confirmed_timing')}:** {timing_label(r['confirmed_timeframe']) if r['confirmed_timeframe'] else tr('missing')}")
                 summary = []
                 if is_baby:
                     summary.extend([tr("baby"), age_days(r["original"])])
@@ -419,6 +444,18 @@ with dashboard_tab:
                     else:
                         st.caption("Callback number not available — use verified facility directory." if lang == "English"
                                    else "Numéro de rappel indisponible — consulter le répertoire vérifié du centre.")
+                    st.markdown("#### " + tr("confirmed_timing"))
+                    st.caption(tr("timing_note"))
+                    with st.form(key=f"timing_confirm_{rid}"):
+                        confirmed_choice = st.selectbox(
+                            tr("confirmed_timing"), list(TIMING_LABELS),
+                            index=list(TIMING_LABELS).index(r["confirmed_timeframe"]) if r["confirmed_timeframe"] in TIMING_LABELS else list(TIMING_LABELS).index("unspecified"),
+                            format_func=timing_label
+                        )
+                        if st.form_submit_button(tr("confirm_timing")):
+                            set_confirmed_timeframe(rid, confirmed_choice)
+                            st.toast(tr("confirm_timing"), icon="✅")
+                            st.rerun(scope="fragment")
                     if r["referral_pathway"] == "planned":
                         st.markdown("#### " + tr("appointment"))
                         st.caption(tr("planned_warning"))
