@@ -1,9 +1,10 @@
+
 import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, proposed_visit_week, extract_timeframe, set_confirmed_timeframe
+from app_core import connect, extract, insert_referral, change_status, extra_fields, record_followup, update_planned, proposed_visit_week, extract_timeframe
 
 st.set_page_config(page_title="VangaLink | Demo", page_icon="🏥", layout="wide")
 
@@ -281,7 +282,7 @@ with simulator_tab:
     sender = st.text_input(tr("sender"), key="sender_text")
     message = st.text_area(tr("message"), key="sms_text", height=125)
     requested_timing = extract_timeframe(message)
-    st.write(f"**{tr('requested_timing')} (SMS):** {timing_label(requested_timing)}")
+    st.write(f"**{tr('requested_timing')} — {'extracted from SMS' if lang == 'English' else 'extrait du SMS'}:** {timing_label(requested_timing)}")
     fields = extract(message)
     extras = extra_fields(message)
     st.caption(tr("timing_note"))
@@ -334,7 +335,7 @@ with dashboard_tab:
                 heading, status_col = st.columns([4, 1])
                 heading.markdown(f"**#{rid} · {r['facility'] or r['sender']} · {translated_value(r['concern'])}**")
                 status_col.markdown("**" + {"Nouveau": tr("new"), "Accusé": tr("ack"), "Arrivé": tr("arrived")}.get(r["status"], r["status"]) + "**")
-                st.caption(f"**{tr('requested_timing')}:** {timing_label(r['requested_timeframe'])}  |  **{tr('confirmed_timing')}:** {timing_label(r['confirmed_timeframe']) if r['confirmed_timeframe'] else tr('missing')}")
+                st.caption(f"**{tr('requested_timing')} (SMS):** {timing_label(r['requested_timeframe'])}")
                 summary = []
                 if is_baby:
                     summary.extend([tr("baby"), age_days(r["original"])])
@@ -439,18 +440,6 @@ with dashboard_tab:
                     else:
                         st.caption("Callback number not available — use verified facility directory." if lang == "English"
                                    else "Numéro de rappel indisponible — consulter le répertoire vérifié du centre.")
-                    st.markdown("#### " + tr("confirmed_timing"))
-                    st.caption(tr("timing_note"))
-                    with st.form(key=f"timing_confirm_{rid}"):
-                        confirmed_choice = st.selectbox(
-                            tr("confirmed_timing"), list(TIMING_LABELS),
-                            index=list(TIMING_LABELS).index(r["confirmed_timeframe"]) if r["confirmed_timeframe"] in TIMING_LABELS else list(TIMING_LABELS).index("unspecified"),
-                            format_func=timing_label
-                        )
-                        if st.form_submit_button(tr("confirm_timing")):
-                            set_confirmed_timeframe(rid, confirmed_choice)
-                            st.toast(tr("confirm_timing"), icon="✅")
-                            st.rerun(scope="fragment")
                     if r["referral_pathway"] == "planned":
                         st.markdown("#### " + tr("appointment"))
                         st.caption(tr("planned_warning"))
