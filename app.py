@@ -206,6 +206,35 @@ with dashboard_tab:
                     st.session_state["selected_referral_id"] = rid
                     st.rerun(scope="fragment")
 
+                if st.session_state.get("selected_referral_id") == rid:
+                    st.divider()
+                    st.markdown("**Détails de la référence**")
+                    st.write(f"**Médicament mentionné :** {r['treatment'] or 'Non précisé'}")
+                    x, y, z = st.columns(3)
+                    x.caption("Reçue"); x.write(readable_time(r["received_at"]))
+                    y.caption("Accusée"); y.write(readable_time(r["acknowledged_at"]))
+                    z.caption("Arrivée"); z.write(readable_time(r["arrived_at"]))
+                    with st.expander("SMS original — à vérifier"):
+                        st.code(r["original"], language=None)
+                    st.caption("Extraction non vérifiée. Ne jamais retarder des soins urgents.")
+                    if r["status"] == "Arrivé":
+                        st.markdown("**Identification à l’arrivée**")
+                        st.write(f"Nom fictif : {r['patient_name'] or 'Non renseigné'}")
+                        st.write(f"Statut : {r['identity_status'] or 'En attente'}")
+                        types = ["Non précisé", "Mère", "Nouveau-né"]
+                        states = ["En attente", "Identité incertaine", "Identité vérifiée"]
+                        with st.form(key=f"identity_{rid}"):
+                            ptype = st.selectbox("Type de patient", types, index=types.index(r["patient_type"]) if r["patient_type"] in types else 0)
+                            pname = st.text_input("Nom fictif du patient", value=r["patient_name"] or "", max_chars=100)
+                            identity = st.selectbox("Statut de vérification", states, index=states.index(r["identity_status"]) if r["identity_status"] in states else 0)
+                            verified = st.checkbox("Je confirme avoir vérifié l’identité dans ce scénario fictif")
+                            if st.form_submit_button("Enregistrer l’identification", use_container_width=True):
+                                if identity == "Identité vérifiée" and (not pname.strip() or not verified):
+                                    st.error("Renseignez un nom fictif et confirmez la vérification.")
+                                else:
+                                    save_identity(rid, pname, identity, ptype)
+                                    st.rerun(scope="fragment")
+
         st.subheader("Références actives")
         if not active:
             st.info("Aucune référence active.")
@@ -218,53 +247,6 @@ with dashboard_tab:
             for r in arrived:
                 overview(r)
 
-        selected = next((r for r in rows if r["id"] == st.session_state.get("selected_referral_id")), None)
-        if selected is None:
-            st.caption("Cliquez sur « Voir les détails » pour consulter une référence.")
-            return
-        r = selected
-        baby = is_neonatal_referral(r)
-        st.divider()
-        st.subheader(f"Fiche détaillée · Référence #{r['id']}")
-        st.caption("Cette fiche reste sélectionnée pendant les mises à jour.")
-        left, right = st.columns(2)
-        with left:
-            st.write(f"**Centre :** {r['facility'] or r['sender']}")
-            st.write(f"**Motif :** {r['concern'] or 'Non précisé'}")
-            if baby:
-                st.write(f"**Âge du nouveau-né (déclaré) :** {newborn_age(r['original'])}")
-            else:
-                st.write(f"**Grossesse :** {r['gestation'] or 'Non précisée'}")
-                st.write(f"**TA :** {r['bp'] or 'Non précisée'}")
-        with right:
-            st.write(f"**Transport :** {r['transport'] or 'Non précisé'}")
-            st.write(f"**Départ :** {r['departure'] or 'Non précisé'}")
-            st.write(f"**Médicament mentionné :** {r['treatment'] or 'Non précisé'}")
-        st.markdown("**Chronologie (heure locale de Vanga)**")
-        x, y, z = st.columns(3)
-        x.caption("Reçue"); x.write(readable_time(r["received_at"]))
-        y.caption("Accusée"); y.write(readable_time(r["acknowledged_at"]))
-        z.caption("Arrivée"); z.write(readable_time(r["arrived_at"]))
-        with st.expander("SMS original — à vérifier"):
-            st.code(r["original"], language=None)
-        st.caption("Extraction non vérifiée. Ne jamais retarder des soins urgents pour ce logiciel.")
-
-        if r["status"] == "Arrivé":
-            st.markdown("#### Identification à l’arrivée")
-            st.write(f"**Nom fictif :** {r['patient_name'] or 'Non renseigné'}")
-            st.write(f"**Statut :** {r['identity_status'] or 'En attente'}")
-            types = ["Non précisé", "Mère", "Nouveau-né"]
-            states = ["En attente", "Identité incertaine", "Identité vérifiée"]
-            with st.form(key=f"identity_{r['id']}"):
-                ptype = st.selectbox("Type de patient", types, index=types.index(r["patient_type"]) if r["patient_type"] in types else 0)
-                pname = st.text_input("Nom fictif du patient", value=r["patient_name"] or "", max_chars=100)
-                identity = st.selectbox("Statut de vérification", states, index=states.index(r["identity_status"]) if r["identity_status"] in states else 0)
-                verified = st.checkbox("Je confirme avoir vérifié l’identité dans ce scénario fictif")
-                if st.form_submit_button("Enregistrer l’identification", use_container_width=True):
-                    if identity == "Identité vérifiée" and (not pname.strip() or not verified):
-                        st.error("Pour confirmer l’identité, renseignez un nom fictif et cochez la vérification.")
-                    else:
-                        save_identity(r["id"], pname, identity, ptype)
-                        st.rerun(scope="fragment")
-
+        # Details are displayed inline within the corresponding referral card.
     live_dashboard()
+
