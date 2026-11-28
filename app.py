@@ -1,4 +1,3 @@
-
 import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -265,7 +264,7 @@ with st.expander("ℹ️ " + tr("help"), expanded=False):
     st.markdown(tr("help_steps"))
     st.caption(tr("shared"))
 
-dashboard_tab, simulator_tab = st.tabs(["🏥 " + tr("dashboard"), "📨 " + tr("simulator")])
+dashboard_tab, simulator_tab, nurse_tab = st.tabs(["🏥 " + tr("dashboard"), "📨 " + tr("simulator"), "📱 VangaLink Nurse"])
 
 with simulator_tab:
     st.subheader(tr("sim_title"))
@@ -305,6 +304,62 @@ with simulator_tab:
         else:
             ref_id = insert_referral(sender.strip(), message.strip(), pathway=pathway)
             st.success(tr("created", id=ref_id))
+
+
+with nurse_tab:
+    en = lang == "English"
+    st.subheader("Nurse referral form" if en else "Formulaire de référence infirmier")
+    st.info("Visual demo: the generated SMS is inserted directly into the hospital demo database. No real SMS is sent." if en else "Démonstration : le SMS généré est enregistré directement dans la base hospitalière. Aucun SMS réel n'est envoyé.")
+    with st.form("nurse_form"):
+        pathway_n = st.radio("Referral pathway" if en else "Type de référence", ["emergency", "planned"], format_func=lambda x: ("Emergency" if x=="emergency" else "Planned high-risk") if en else ("Urgence" if x=="emergency" else "Planifiée à risque"), horizontal=True)
+        centre_n = st.text_input("Health centre" if en else "Centre de santé", "HC07")
+        baby_n = st.checkbox("Newborn" if en else "Nouveau-né")
+        initials_n = st.text_input("Initials (optional)" if en else "Initiales (facultatif)", "MK")
+        age_n = st.number_input("Maternal age (years)" if en else "Âge maternel (ans)", 0, 110, 28)
+        gest_n = st.number_input("Gestation (weeks)" if en else "Grossesse (SA)", 0, 43, 35)
+        days_n = st.number_input("Newborn age (days)" if en else "Âge du bébé (jours)", 0, 60, 0)
+        bp_n = st.text_input("Blood pressure (if known)" if en else "TA (si connue)", "")
+        reason_n = st.text_area("Reason / observed signs" if en else "Motif / signes observés")
+        treatment_n = st.text_area("Reported treatments" if en else "Traitements déclarés")
+        transport_n = st.selectbox("Transport", ["", "Moto", "Ambulance", "Voiture", "À pied"])
+        depart_n = st.text_input("Departure time (HHhMM, optional)" if en else "Heure de départ (HHhMM, facultatif)", "")
+        timing_n = st.selectbox("Requested attendance (planned)" if en else "Venue souhaitée (planifiée)", ["", "aujourd'hui", "dans les 48 heures", "dans une semaine", "dans les deux prochaines semaines"])
+        week_n = st.number_input("Target gestational week (optional)" if en else "Semaine de visite souhaitée (facultatif)", 0, 43, 0)
+        attempt_n = st.text_input("First SMS attempt (HHhMM, optional)" if en else "Première tentative SMS (HHhMM, facultatif)", "")
+        generate_n = st.form_submit_button("Generate French SMS" if en else "Générer le SMS français", type="primary")
+    if generate_n:
+        if not centre_n.strip() or not reason_n.strip():
+            st.error("Health centre and reason are required." if en else "Le centre et le motif sont requis.")
+        else:
+            person = ("Nouveau-né" + (f" de {days_n} jours" if days_n else "") + (f", initiales {initials_n.upper()}" if initials_n else "")) if baby_n else ("Patiente " + (initials_n.upper() if initials_n else "") + (f", {age_n} ans" if age_n else "") + (f", enceinte de {gest_n} SA" if gest_n else ""))
+            parts = ["Référence urgente" if pathway_n=="emergency" else "Référence planifiée", person]
+            if bp_n.strip(): parts.append("TA "+bp_n.strip())
+            parts.append("Motif: "+reason_n.strip())
+            if treatment_n.strip(): parts.append("Traitements déclarés: "+treatment_n.strip())
+            if pathway_n=="emergency":
+                if transport_n: parts.append("Transport "+transport_n)
+                if depart_n.strip(): parts.append("Départ en "+(transport_n or "transport")+" depuis "+centre_n.upper()+" à "+depart_n.strip())
+            else:
+                if timing_n: parts.append("Évaluation "+timing_n)
+                elif week_n: parts.append(f"Évaluation vers {week_n} SA")
+            if attempt_n.strip(): parts.append("SMS tenté à "+attempt_n.strip())
+            parts.append("Depuis "+centre_n.upper())
+            generated_n = ". ".join(parts)+"."
+            st.session_state["nurse_generated"] = (centre_n.strip(), generated_n, pathway_n)
+            st.session_state["nurse_sent"] = False
+    if "nurse_generated" in st.session_state:
+        centre_n, generated_n, pathway_n = st.session_state["nurse_generated"]
+        st.markdown("#### French SMS preview" if en else "#### Aperçu du SMS français")
+        st.code(generated_n, language=None)
+        st.caption(f"{len(generated_n)} characters — may span multiple SMS segments." if en else f"{len(generated_n)} caractères — plusieurs segments SMS possibles.")
+        if st.button("Send to hospital (DEMO)" if en else "Envoyer à l'hôpital (DÉMO)", type="primary", disabled=st.session_state.get("nurse_sent",False)):
+            ref_id = insert_referral(centre_n, generated_n, pathway=pathway_n)
+            st.session_state["nurse_sent"] = True
+            st.session_state["nurse_last_id"] = ref_id
+            st.rerun()
+        if st.session_state.get("nurse_sent"):
+            st.success(("Referral #{} is now in the hospital dashboard." if en else "Référence n°{} enregistrée au tableau de bord.").format(st.session_state["nurse_last_id"]))
+        st.caption("No real SMS was sent. In deployment, the nurse would send this text from the phone's SMS app." if en else "Aucun SMS réel envoyé. En pratique, l'infirmier enverrait ce texte depuis l'application SMS.")
 
 with dashboard_tab:
     st.caption(tr("refresh"))
@@ -509,3 +564,4 @@ with dashboard_tab:
                 card(r)
 
     live_dashboard()
+
